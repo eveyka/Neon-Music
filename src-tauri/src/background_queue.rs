@@ -1,0 +1,889 @@
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager};
+
+use crate::{audio, native_audio_load_internal, offline_entry_path, resolve_direct_youtube_audio_stream, NativeAudioSource};
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BackgroundQueueTrack {
+    pub(crate) track_id: String,
+    pub(crate) title: String,
+    pub(crate) artist: String,
+    pub(crate) artwork_url: Option<String>,
+    pub(crate) duration_sec: f64,
+    pub(crate) source: Option<NativeAudioSource>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct NativeQueueSyncPayload {
+    pub(crate) current_track_id: Option<String>,
+    pub(crate) tracks: Vec<BackgroundQueueTrack>,
+    pub(crate) repeat_mode: String,
+    pub(crate) stop_after_track_id: Option<String>,
+    pub(crate) autoplay_enabled: bool,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BackgroundPlaybackSyncState {
+    pub(crate) current_track_id: Option<String>,
+    pub(crate) is_playing: bool,
+    pub(crate) advance_in_flight: bool,
+    pub(crate) duration_sec: f64,
+    pub(crate) position_sec: f64,
+    pub(crate) native_advance_count: u64,
+    pub(crate) audio_generation: u64,
+    pub(crate) native_advanced_track_ids: Vec<String>,
+}
+
+struct BackgroundQueueInner {
+    tracks: Vec<BackgroundQueueTrack>,
+    current_track_id: Option<String>,
+    repeat_mode: String,
+    stop_after_track_id: Option<String>,
+    autoplay_enabled: bool,
+    user_paused: bool,
+    audio_generation: u64,
+    native_advance_count: u64,
+    native_advanced_track_ids: Vec<String>,
+    js_transition_deadline: Option<Instant>,
+    js_transition_started_gen: Option<u64>,
+    premature_retried_track_id: Option<String>,
+    last_loaded_duration_sec: f64,
+    last_known_playing: bool,
+    advance_in_flight: bool,
+}
+
+pub(crate) struct BackgroundQueueManager {
+    inner: Arc<Mutex<BackgroundQueueInner>>,
+}
+
+impl BackgroundQueueManager {
+    pub(crate) fn new() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(BackgroundQueueInner {
+                tracks: Vec::new(),
+                current_track_id: None,
+                repeat_mode: "in-order".to_string(),
+                stop_after_track_id: None,
+                autoplay_enabled: true,
+                user_paused: false,
+                audio_generation: 0,
+                native_advance_count: 0,
+                native_advanced_track_ids: Vec::new(),
+                js_transition_deadline: None,
+                js_transition_started_gen: None,
+                premature_retried_track_id: None,
+                last_loaded_duration_sec: 0.0,
+                last_known_playing: false,
+                advance_in_flight: false,
+            })),
+        }
+    }
+
+    pub(crate) fn sync_queue(&self, payload: NativeQueueSyncPayload) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.tracks = payload.tracks;
+            if payload.current_track_id.is_some() {
+                guard.current_track_id = payload.current_track_id;
+            }
+            guard.repeat_mode = payload.repeat_mode;
+            guard.stop_after_track_id = payload.stop_after_track_id;
+            guard.autoplay_enabled = payload.autoplay_enabled;
+        }
+    }
+
+    pub(crate) fn on_js_load_or_transition(&self, track_id: &str, duration_sec: f64, started_playing: bool) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.current_track_id = Some(track_id.to_string());
+            guard.last_loaded_duration_sec = duration_sec;
+            if started_playing {
+                guard.user_paused = false;
+                guard.last_known_playing = true;
+            }
+            guard.audio_generation = guard.audio_generation.saturating_add(1);
+            guard.js_transition_deadline = None;
+            guard.js_transition_started_gen = None;
+            guard.premature_retried_track_id = None;
+        }
+    }
+
+    pub(crate) fn on_js_play(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.user_paused = false;
+            guard.last_known_playing = true;
+            guard.audio_generation = guard.audio_generation.saturating_add(1);
+            guard.js_transition_deadline = None;
+            guard.js_transition_started_gen = None;
+        }
+    }
+
+    pub(crate) fn on_js_pause_or_stop(&self, clear_track: bool) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.user_paused = true;
+            guard.last_known_playing = false;
+            if clear_track {
+                guard.current_track_id = None;
+                guard.last_loaded_duration_sec = 0.0;
+            }
+            guard.audio_generation = guard.audio_generation.saturating_add(1);
+            guard.js_transition_deadline = None;
+            guard.js_transition_started_gen = None;
+        }
+    }
+
+    pub(crate) fn on_js_prepare_track_switch(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.last_known_playing = false;
+        }
+    }
+
+    pub(crate) fn begin_js_transition(&self, track_id: Option<String>) -> u64 {
+        if let Ok(mut guard) = self.inner.lock() {
+            if let Some(id) = track_id {
+                guard.current_track_id = Some(id);
+            }
+            guard.user_paused = false;
+            let current_gen = guard.audio_generation;
+            guard.js_transition_started_gen = Some(current_gen);
+            guard.js_transition_deadline = Some(Instant::now() + Duration::from_secs(8));
+            guard.native_advance_count
+        } else {
+            0
+        }
+    }
+
+    pub(crate) fn snapshot(&self, position_sec: f64) -> BackgroundPlaybackSyncState {
+        if let Ok(guard) = self.inner.lock() {
+            BackgroundPlaybackSyncState {
+                current_track_id: guard.current_track_id.clone(),
+                is_playing: guard.last_known_playing,
+                advance_in_flight: guard.advance_in_flight,
+                duration_sec: guard.last_loaded_duration_sec,
+                position_sec,
+                native_advance_count: guard.native_advance_count,
+                audio_generation: guard.audio_generation,
+                native_advanced_track_ids: guard.native_advanced_track_ids.clone(),
+            }
+        } else {
+            BackgroundPlaybackSyncState {
+                current_track_id: None,
+                is_playing: false,
+                advance_in_flight: false,
+                duration_sec: 0.0,
+                position_sec: 0.0,
+                native_advance_count: 0,
+                audio_generation: 0,
+                native_advanced_track_ids: Vec::new(),
+            }
+        }
+    }
+
+    pub(crate) fn ack_sync_state(&self, native_advance_count: u64) {
+        if let Ok(mut guard) = self.inner.lock() {
+            if guard.native_advance_count <= native_advance_count {
+                guard.native_advanced_track_ids.clear();
+            }
+        }
+    }
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+struct InFlightGuard(Arc<Mutex<BackgroundQueueInner>>);
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.0.lock() {
+            guard.advance_in_flight = false;
+        }
+    }
+}
+
+pub(crate) fn on_native_track_ended(
+    app: AppHandle,
+    track_id: String,
+    pos_sec: f64,
+    duration_sec: f64,
+) {
+    let Some(manager) = app.try_state::<BackgroundQueueManager>() else {
+        return;
+    };
+    let seq = if let Ok(mut guard) = manager.inner.lock() {
+        guard.last_known_playing = false;
+        guard.audio_generation
+    } else {
+        return;
+    };
+
+    #[cfg(target_os = "android")]
+    {
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn(async move {
+            handle_android_background_track_end(app_clone, track_id, pos_sec, duration_sec, seq).await;
+        });
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, track_id, pos_sec, duration_sec, seq);
+    }
+}
+
+#[cfg(target_os = "android")]
+async fn handle_android_background_track_end(
+    app: AppHandle,
+    ended_track_id: String,
+    pos_sec: f64,
+    duration_sec: f64,
+    initial_seq: u64,
+) {
+    let in_foreground = is_android_app_in_foreground();
+    // When foregrounded & interactive, wait briefly so JS handles crossfade/UI cleanly;
+    // when screen is OFF or app is minimized, take over promptly in pure Rust so throttled WebView never stalls playback.
+    let initial_wait_ms = if in_foreground { 900 } else { 120 };
+    tokio::time::sleep(Duration::from_millis(initial_wait_ms)).await;
+
+    let Some(manager) = app.try_state::<BackgroundQueueManager>() else {
+        return;
+    };
+
+    let background_cap_deadline = Instant::now() + Duration::from_millis(2500);
+
+    // If JS acked `begin_js_transition` (meaning it started resolving a track/recommendations),
+    // give it up to its deadline before taking over in case the OS froze WebView mid-request.
+    loop {
+        let wait_more = {
+            let Ok(guard) = manager.inner.lock() else {
+                return;
+            };
+            if guard.audio_generation != initial_seq || guard.user_paused {
+                return;
+            }
+            if guard.js_transition_started_gen == Some(initial_seq) {
+                let effective_deadline = if is_android_app_in_foreground() {
+                    guard.js_transition_deadline
+                } else {
+                    guard.js_transition_deadline.map(|d| d.min(background_cap_deadline))
+                };
+                match effective_deadline {
+                    Some(deadline) if Instant::now() < deadline => true,
+                    _ => false,
+                }
+            } else {
+                false
+            }
+        };
+        if !wait_more {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    advance_after_ended(&app, &ended_track_id, pos_sec, duration_sec, initial_seq).await;
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+async fn advance_after_ended(
+    app: &AppHandle,
+    ended_track_id: &str,
+    pos_sec: f64,
+    duration_sec: f64,
+    expected_seq: u64,
+) {
+    let Some(manager) = app.try_state::<BackgroundQueueManager>() else {
+        return;
+    };
+    let inner_arc = Arc::clone(&manager.inner);
+
+    let (mut candidates, stop_after_hit, attempt_premature_reload, fallback_track_meta, should_fetch_radio) = {
+        let Ok(mut guard) = inner_arc.lock() else {
+            return;
+        };
+        if guard.audio_generation != expected_seq || guard.user_paused || guard.advance_in_flight {
+            return;
+        }
+        guard.advance_in_flight = true;
+
+        let fallback_meta = guard
+            .tracks
+            .iter()
+            .find(|t| t.track_id == ended_track_id)
+            .cloned();
+
+        if guard.stop_after_track_id.as_deref() == Some(ended_track_id) {
+            guard.stop_after_track_id = None;
+            guard.last_known_playing = false;
+            guard.user_paused = true;
+            guard.advance_in_flight = false;
+            if let Some(meta) = fallback_meta {
+                notify_platform_media(&meta, false, 0, "paused");
+            }
+            emit_sync_state(app, &guard);
+            return;
+        }
+
+        let is_premature = duration_sec > 35.0
+            && pos_sec < duration_sec - 15.0
+            && guard.premature_retried_track_id.as_deref() != Some(ended_track_id);
+
+        if is_premature {
+            guard.premature_retried_track_id = Some(ended_track_id.to_string());
+        } else {
+            guard.premature_retried_track_id = None;
+        }
+
+        let cands = build_next_candidates(&guard, ended_track_id);
+        let need_radio = cands.is_empty()
+            && guard.autoplay_enabled
+            && guard.repeat_mode != "repeat-one"
+            && !is_local_track_id(ended_track_id);
+        (cands, false, is_premature, fallback_meta, need_radio)
+    };
+    let _in_flight_guard = InFlightGuard(Arc::clone(&inner_arc));
+    if stop_after_hit {
+        return;
+    }
+
+    if attempt_premature_reload {
+        if let Some(meta) = fallback_track_meta.as_ref() {
+            if try_load_and_play_track(app, &inner_arc, meta, expected_seq, pos_sec.max(0.0), false)
+                .await
+            {
+                return;
+            }
+        }
+    }
+
+    if should_fetch_radio && is_generation_current(&inner_arc, expected_seq) {
+        if let Ok(radio_tracks) = crate::resolve_direct_youtube_next_tracks(ended_track_id).await {
+            if !radio_tracks.is_empty() {
+                if let Ok(mut guard) = inner_arc.lock() {
+                    if guard.audio_generation == expected_seq && !guard.user_paused {
+                        for rt in radio_tracks {
+                            if !guard.tracks.iter().any(|existing| existing.track_id == rt.track_id) {
+                                guard.tracks.push(rt);
+                            }
+                        }
+                        candidates = build_next_candidates(&guard, ended_track_id);
+                    }
+                }
+            }
+        }
+    }
+
+    for candidate in candidates.iter().take(4) {
+        if !is_generation_current(&inner_arc, expected_seq) {
+            return;
+        }
+        if try_load_and_play_track(app, &inner_arc, candidate, expected_seq, 0.0, true).await {
+            return;
+        }
+    }
+
+    // Nothing playable succeeded: ensure notification accurately exits active "playing" state.
+    if let Ok(mut guard) = inner_arc.lock() {
+        if guard.audio_generation == expected_seq {
+            guard.last_known_playing = false;
+            if let Some(meta) = fallback_track_meta {
+                notify_platform_media(&meta, false, pos_sec.max(0.0) as i64, "paused");
+            }
+            emit_sync_state(app, &guard);
+        }
+    };
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) async fn handle_native_media_command(app: &AppHandle, command: &str) -> bool {
+    let Some(manager) = app.try_state::<BackgroundQueueManager>() else {
+        return false;
+    };
+    let Some(native_audio) = app.try_state::<audio::NativeAudio>() else {
+        return false;
+    };
+
+    if let Some(rest) = command.strip_prefix("seekTo:") {
+        if let Ok(sec) = rest.trim().parse::<f64>() {
+            let _ = audio::request(&native_audio, |reply| audio::Command::Seek {
+                seconds: sec.max(0.0),
+                reply,
+            });
+            return true;
+        }
+        return false;
+    }
+
+    match command {
+        "pause" => {
+            manager.on_js_pause_or_stop(false);
+            let _ = native_audio.send(audio::Command::Pause);
+            if let Ok(guard) = manager.inner.lock() {
+                if let Some(track) = current_track_meta(&guard) {
+                    notify_platform_media(&track, false, 0, "paused");
+                }
+                emit_sync_state(app, &guard);
+            }
+            true
+        }
+        "play" => {
+            manager.on_js_play();
+            let play_res = audio::request(&native_audio, audio::Command::Play);
+            if matches!(play_res, Ok(Ok(()))) {
+                if let Ok(guard) = manager.inner.lock() {
+                    if let Some(track) = current_track_meta(&guard) {
+                        notify_platform_media(&track, true, 0, "playing");
+                    }
+                    emit_sync_state(app, &guard);
+                }
+                return true;
+            }
+            // If deck was cleared (e.g. after end/stall), reload current track from queue cleanly.
+            let (meta, seq) = {
+                let Ok(mut guard) = manager.inner.lock() else {
+                    return false;
+                };
+                if guard.advance_in_flight {
+                    return true;
+                }
+                guard.advance_in_flight = true;
+                (current_track_meta(&guard), guard.audio_generation)
+            };
+            let _in_flight_guard = InFlightGuard(Arc::clone(&manager.inner));
+            if let Some(track) = meta {
+                try_load_and_play_track(app, &manager.inner, &track, seq, 0.0, true).await
+            } else {
+                false
+            }
+        }
+        "toggle" | "playPause" => {
+            let is_playing = manager
+                .inner
+                .lock()
+                .map(|g| g.last_known_playing)
+                .unwrap_or(false);
+            let next_cmd = if is_playing { "pause" } else { "play" };
+            Box::pin(handle_native_media_command(app, next_cmd)).await
+        }
+        "next" => skip_in_native_queue(app, 1).await,
+        "prev" => skip_in_native_queue(app, -1).await,
+        _ => false,
+    }
+}
+
+async fn skip_in_native_queue(app: &AppHandle, delta: isize) -> bool {
+    let Some(manager) = app.try_state::<BackgroundQueueManager>() else {
+        return false;
+    };
+    let inner_arc = Arc::clone(&manager.inner);
+    let (candidate, seq) = {
+        let Ok(mut guard) = inner_arc.lock() else {
+            return false;
+        };
+        if guard.advance_in_flight || guard.tracks.is_empty() {
+            return false;
+        }
+        let len = guard.tracks.len() as isize;
+        let current_idx = guard
+            .current_track_id
+            .as_deref()
+            .and_then(|id| guard.tracks.iter().position(|t| t.track_id == id))
+            .unwrap_or(0) as isize;
+        let mut target_idx = current_idx + delta;
+        if guard.repeat_mode == "repeat-all" {
+            target_idx = target_idx.rem_euclid(len);
+        } else if target_idx < 0 || target_idx >= len {
+            return false;
+        }
+        guard.user_paused = false;
+        guard.advance_in_flight = true;
+        guard.audio_generation = guard.audio_generation.saturating_add(1);
+        (guard.tracks[target_idx as usize].clone(), guard.audio_generation)
+    };
+    let _in_flight_guard = InFlightGuard(Arc::clone(&inner_arc));
+    try_load_and_play_track(app, &inner_arc, &candidate, seq, 0.0, true).await
+}
+
+fn current_track_meta(guard: &BackgroundQueueInner) -> Option<BackgroundQueueTrack> {
+    guard
+        .current_track_id
+        .as_deref()
+        .and_then(|id| guard.tracks.iter().find(|t| t.track_id == id))
+        .or_else(|| guard.tracks.first())
+        .cloned()
+}
+
+fn build_next_candidates(guard: &BackgroundQueueInner, ended_track_id: &str) -> Vec<BackgroundQueueTrack> {
+    if guard.tracks.is_empty() {
+        return Vec::new();
+    }
+    if guard.repeat_mode == "repeat-one" {
+        if let Some(current) = guard.tracks.iter().find(|t| t.track_id == ended_track_id) {
+            return vec![current.clone()];
+        }
+    }
+
+    let Some(idx) = guard.tracks.iter().position(|t| t.track_id == ended_track_id) else {
+        if guard.repeat_mode == "repeat-all" {
+            return guard.tracks.iter().take(3).cloned().collect();
+        }
+        return Vec::new();
+    };
+
+    let mut out = Vec::new();
+    let len = guard.tracks.len();
+    for offset in 1..=3.min(len) {
+        let next_idx = idx + offset;
+        if next_idx < len {
+            out.push(guard.tracks[next_idx].clone());
+        } else if guard.repeat_mode == "repeat-all" && len > 0 {
+            out.push(guard.tracks[next_idx % len].clone());
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+fn is_generation_current(inner: &Arc<Mutex<BackgroundQueueInner>>, expected_seq: u64) -> bool {
+    inner
+        .lock()
+        .map(|g| g.audio_generation == expected_seq && !g.user_paused)
+        .unwrap_or(false)
+}
+
+async fn try_load_and_play_track(
+    app: &AppHandle,
+    inner: &Arc<Mutex<BackgroundQueueInner>>,
+    track: &BackgroundQueueTrack,
+    expected_seq: u64,
+    seek_sec: f64,
+    allow_standby: bool,
+) -> bool {
+    let Some(native_audio) = app.try_state::<audio::NativeAudio>() else {
+        return false;
+    };
+
+    // 1. Try instant zero-gap standby deck handover if already decoded in Rust.
+    if allow_standby && seek_sec <= 0.5 {
+        if let Ok(true) = audio::request(&native_audio, |reply| audio::Command::Transition {
+            track_id: track.track_id.clone(),
+            fade_ms: 0,
+            reply,
+        }) {
+            if commit_native_advance(app, inner, track, expected_seq, track.duration_sec) {
+                return true;
+            }
+        }
+    }
+
+    notify_platform_media(track, false, 0, "loading");
+
+    // 2. Check offline store first if downloaded on disk.
+    let mut loaded_duration: Option<f64> = None;
+    let offline_exists = offline_entry_path(app, &track.track_id)
+        .map(|p| p.is_file())
+        .unwrap_or(false);
+    if offline_exists {
+        let offline_source = NativeAudioSource::Offline {
+            track_id: track.track_id.clone(),
+            mime_type: "audio/mp4".to_string(),
+        };
+        if let Ok(dur) = native_audio_load_internal(
+            app,
+            &native_audio,
+            track.track_id.clone(),
+            offline_source,
+            Some(track.duration_sec),
+            Some(false),
+        )
+        .await
+        {
+            loaded_duration = Some(dur);
+        }
+    }
+
+    // 3. Try pre-resolved source synced from frontend (signed URL or local file).
+    if loaded_duration.is_none() {
+        if let Some(source) = track.source.clone() {
+            if let Ok(dur) = native_audio_load_internal(
+                app,
+                &native_audio,
+                track.track_id.clone(),
+                source,
+                Some(track.duration_sec),
+                Some(false),
+            )
+            .await
+            {
+                loaded_duration = Some(dur);
+            }
+        }
+    }
+
+    // 4. Fallback: pure-Rust InnerTube stream resolve when pre-resolved buffer ran out or expired.
+    if loaded_duration.is_none() && !is_local_track_id(&track.track_id) {
+        if let Ok((url, mime_type, content_length)) =
+            resolve_direct_youtube_audio_stream(&track.track_id).await
+        {
+            let fallback_source = NativeAudioSource::Stream {
+                url,
+                mime_type,
+                cookie: None,
+                content_length,
+            };
+            if let Ok(dur) = native_audio_load_internal(
+                app,
+                &native_audio,
+                track.track_id.clone(),
+                fallback_source,
+                Some(track.duration_sec),
+                Some(false),
+            )
+            .await
+            {
+                loaded_duration = Some(dur);
+            }
+        }
+    }
+
+    let Some(dur_sec) = loaded_duration else {
+        return false;
+    };
+
+    if !is_generation_current(inner, expected_seq) {
+        return false;
+    }
+
+    if seek_sec > 0.5 {
+        let clamped = if dur_sec > 1.5 {
+            seek_sec.min(dur_sec - 1.0)
+        } else {
+            seek_sec
+        };
+        let _ = audio::request(&native_audio, |reply| audio::Command::Seek {
+            seconds: clamped,
+            reply,
+        });
+    }
+
+    if !matches!(audio::request(&native_audio, audio::Command::Play), Ok(Ok(()))) {
+        return false;
+    }
+
+    commit_native_advance(app, inner, track, expected_seq, dur_sec)
+}
+
+fn is_local_track_id(track_id: &str) -> bool {
+    track_id.starts_with("local:") || track_id.contains('/') || track_id.contains('\\')
+}
+
+fn commit_native_advance(
+    app: &AppHandle,
+    inner: &Arc<Mutex<BackgroundQueueInner>>,
+    track: &BackgroundQueueTrack,
+    expected_seq: u64,
+    duration_sec: f64,
+) -> bool {
+    let Ok(mut guard) = inner.lock() else {
+        return false;
+    };
+    if guard.audio_generation != expected_seq || guard.user_paused {
+        return false;
+    }
+    guard.current_track_id = Some(track.track_id.clone());
+    guard.last_loaded_duration_sec = duration_sec;
+    guard.last_known_playing = true;
+    guard.audio_generation = guard.audio_generation.saturating_add(1);
+    guard.native_advance_count = guard.native_advance_count.saturating_add(1);
+    guard.js_transition_deadline = None;
+    guard.js_transition_started_gen = None;
+    if guard.native_advanced_track_ids.last().map(|s| s.as_str()) != Some(&track.track_id) {
+        guard.native_advanced_track_ids.push(track.track_id.clone());
+        if guard.native_advanced_track_ids.len() > 50 {
+            let overflow = guard.native_advanced_track_ids.len() - 50;
+            guard.native_advanced_track_ids.drain(0..overflow);
+        }
+    }
+
+    let mut updated_track = track.clone();
+    if duration_sec > 0.0 {
+        updated_track.duration_sec = duration_sec;
+    }
+    notify_platform_media(&updated_track, true, 0, "playing");
+    emit_sync_state(app, &guard);
+    eprintln!(
+        "[internal][tauri][info] background_queue advanced natively track_id={} title={} native_advance_count={}",
+        track.track_id, track.title, guard.native_advance_count
+    );
+    true
+}
+
+fn emit_sync_state(app: &AppHandle, guard: &BackgroundQueueInner) {
+    let payload = BackgroundPlaybackSyncState {
+        current_track_id: guard.current_track_id.clone(),
+        is_playing: guard.last_known_playing,
+        advance_in_flight: guard.advance_in_flight,
+        duration_sec: guard.last_loaded_duration_sec,
+        position_sec: 0.0,
+        native_advance_count: guard.native_advance_count,
+        audio_generation: guard.audio_generation,
+        native_advanced_track_ids: guard.native_advanced_track_ids.clone(),
+    };
+    let _ = app.emit("native-audio-sync-state", payload);
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn is_android_app_in_foreground() -> bool {
+    unsafe {
+        let ctx = ndk_context::android_context();
+        let vm_ptr = ctx.vm();
+        if vm_ptr.is_null() {
+            return false;
+        }
+        let Ok(vm) = jni::JavaVM::from_raw(vm_ptr as *mut jni::sys::JavaVM) else {
+            return false;
+        };
+        let Ok(mut env) = vm.attach_current_thread_permanently() else {
+            return false;
+        };
+        let Ok(main_cls) = env.find_class("com/neno/desktop/MainActivity") else {
+            return false;
+        };
+        let Ok(instance_val) = env.get_static_field(
+            &main_cls,
+            "instance",
+            "Lcom/neno/desktop/MainActivity;",
+        ) else {
+            return false;
+        };
+        let Ok(instance_obj) = instance_val.l() else {
+            return false;
+        };
+        if instance_obj.is_null() {
+            return false;
+        }
+        match env.call_method(&instance_obj, "isAppInteractiveAndForeground", "()Z", &[]) {
+            Ok(val) => val.z().unwrap_or(false),
+            Err(_) => false,
+        }
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+#[allow(dead_code)]
+pub(crate) fn is_android_app_in_foreground() -> bool {
+    true
+}
+
+#[cfg(target_os = "android")]
+fn notify_platform_media(
+    track: &BackgroundQueueTrack,
+    is_playing: bool,
+    position_sec: i64,
+    playback_state: &str,
+) {
+    use jni::objects::{JObject, JValue};
+
+    let duration_sec = track.duration_sec.max(0.0).round() as i64;
+    unsafe {
+        let ctx = ndk_context::android_context();
+        let vm_ptr = ctx.vm();
+        if vm_ptr.is_null() {
+            return;
+        }
+        let Ok(vm) = jni::JavaVM::from_raw(vm_ptr as *mut jni::sys::JavaVM) else {
+            return;
+        };
+        let Ok(mut env) = vm.attach_current_thread_permanently() else {
+            return;
+        };
+        let Ok(title_j) = env.new_string(&track.title) else {
+            return;
+        };
+        let Ok(artist_j) = env.new_string(&track.artist) else {
+            return;
+        };
+        let Ok(state_j) = env.new_string(playback_state) else {
+            return;
+        };
+        let artwork_j = match track.artwork_url.as_deref() {
+            Some(url) if !url.trim().is_empty() => match env.new_string(url) {
+                Ok(s) => JObject::from(s),
+                Err(_) => JObject::null(),
+            },
+            _ => JObject::null(),
+        };
+        let title_obj = JObject::from(title_j);
+        let artist_obj = JObject::from(artist_j);
+        let state_obj = JObject::from(state_j);
+
+        let invoked_via_activity = (|| -> bool {
+            let Ok(main_cls) = env.find_class("com/neno/desktop/MainActivity") else {
+                return false;
+            };
+            let Ok(instance_val) = env.get_static_field(
+                &main_cls,
+                "instance",
+                "Lcom/neno/desktop/MainActivity;",
+            ) else {
+                return false;
+            };
+            let Ok(instance_obj) = instance_val.l() else {
+                return false;
+            };
+            if instance_obj.is_null() {
+                return false;
+            }
+            env.call_method(
+                &instance_obj,
+                "updateMediaNotificationFromNative",
+                "(Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;JJLjava/lang/String;)V",
+                &[
+                    JValue::Object(&title_obj),
+                    JValue::Object(&artist_obj),
+                    JValue::Bool(u8::from(is_playing)),
+                    JValue::Object(&artwork_j),
+                    JValue::Long(duration_sec),
+                    JValue::Long(position_sec),
+                    JValue::Object(&state_obj),
+                ],
+            )
+            .is_ok()
+        })();
+
+        if !invoked_via_activity {
+            let context_ptr = ctx.context();
+            if !context_ptr.is_null() {
+                let context_obj = JObject::from_raw(context_ptr as jni::sys::jobject);
+                if let Ok(service_cls) = env.find_class("com/neno/desktop/MediaPlaybackService") {
+                    let _ = env.call_static_method(
+                        &service_cls,
+                        "startOrUpdateFromNative",
+                        "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;JJLjava/lang/String;)V",
+                        &[
+                            JValue::Object(&context_obj),
+                            JValue::Object(&title_obj),
+                            JValue::Object(&artist_obj),
+                            JValue::Bool(u8::from(is_playing)),
+                            JValue::Object(&artwork_j),
+                            JValue::Long(duration_sec),
+                            JValue::Long(position_sec),
+                            JValue::Object(&state_obj),
+                        ],
+                    );
+                }
+                std::mem::forget(context_obj);
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn notify_platform_media(
+    _track: &BackgroundQueueTrack,
+    _is_playing: bool,
+    _position_sec: i64,
+    _playback_state: &str,
+) {
+}

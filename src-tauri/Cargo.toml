@@ -1,0 +1,110 @@
+[package]
+name = "neno"
+version = "1.2.3"
+description = "Neon Music - a music client"
+authors = ["you"]
+edition = "2021"
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[lib]
+# The `_lib` suffix may seem redundant but it is necessary
+# to make the lib name unique and wouldn't conflict with the bin name.
+# This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
+name = "neno_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["macos-private-api", "image-png"] }
+tauri-plugin-opener = "2"
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "brotli", "deflate", "stream"] }
+base64 = "0.22"
+url = "2.5"
+md5 = "0.8.0"
+futures-util = "0.3.33"
+# Already in the tree via tauri; declared directly for `sleep` in the range-retry backoff
+# and the semaphore that serialises playback fills.
+tokio = { version = "1", features = ["sync", "time"] }
+rodio = { version = "0.22.2", default-features = false, features = ["playback", "symphonia-all"] }
+# Demuxing only, and pinned to the version rodio already pulls so the binary carries one copy
+# of the Matroska/Ogg readers rather than two.
+symphonia = { version = "0.5", default-features = false, features = ["mkv", "ogg"] }
+rand = "0.8"
+keyring = "3.6"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+# libopus, built from source via cmake for desktop platforms.
+opus = "0.3.1"
+
+
+
+[target.'cfg(target_os = "macos")'.dependencies]
+aes-gcm = "0.10"
+block2 = "0.6.2"
+objc2 = "0.6.4"
+objc2-foundation = { version = "0.3.2", features = ["NSData", "NSDictionary", "NSGeometry", "NSObject", "NSString", "NSValue", "objc2-core-foundation"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.61.3", features = [
+  "Foundation",
+  "Media",
+  "Media_Playback",
+  "Storage_Streams",
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_System_Com",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_ProcessStatus",
+  "Win32_System_Threading",
+  "Win32_UI_Controls",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+souvlaki = "0.7"
+
+[target.'cfg(target_os = "android")'.dependencies]
+ndk-context = "0.1"
+jni = "0.21"
+
+# Desktop-only dependencies (Windows, macOS, Linux) — excluded from Android and iOS mobile builds.
+# Discord IPC, system tray, single-instance guard, autostart, localhost server,
+# file-system watching, local audio tag reading, and the OS keyring are all
+# desktop-only features that either don't exist on mobile or are managed
+# by the mobile OS itself.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+discord-rich-presence = "0.2"
+tauri-plugin-autostart = "2"
+tauri-plugin-localhost = "2"
+tauri-plugin-single-instance = "2"
+portpicker = "0.1"
+keyring = { version = "3.6", features = ["apple-native", "windows-native", "sync-secret-service"] }
+lofty = "0.24.0"
+notify = "8.2.0"
+# Enable the system-tray integration on desktop platforms only
+tauri = { version = "2", features = ["tray-icon"] }
+
+[profile.release]
+opt-level = "z"
+lto = "thin"
+codegen-units = 16
+panic = "unwind"
+strip = true
+
+# Android release: the Rust audio engine (symphonia demux, libopus decode, rodio
+# resample) runs on a tight loop on the audio thread. opt-level "z" trades speed
+# for size; on a 130 kbps Opus stream the decode loop is the only hot path, and
+# shrinking its instructions at the cost of inlining and auto-vectorization is the
+# wrong tradeoff for a phone's ARM Cortex-A core. "3" here adds ~10 KB to the .so
+# while making the decode loop measurably faster on mid-range ARMv8 hardware.
+[profile.release.package.neno]
+opt-level = 3

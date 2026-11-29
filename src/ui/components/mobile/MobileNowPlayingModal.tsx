@@ -1,0 +1,2900 @@
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
+import { cn } from "@/lib/utils";
+import { useVideoSession, videoSessionManager } from "../../../player/videoSessionManager";
+import {
+  BookmarkIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  ClockIcon,
+  DislikeActiveIcon,
+  DislikeIcon,
+  DownloadIcon,
+  DragHandleIcon,
+  LikeActiveIcon,
+  LikeIcon,
+  MoreVerticalIcon,
+  PauseActiveIcon,
+  PlayActiveIcon,
+  QuoteIcon,
+  RefreshIcon,
+  RepeatActiveIcon,
+  RepeatIcon,
+  RepeatOneActiveIcon,
+  ShareIcon,
+  ShuffleActiveIcon,
+  ShuffleIcon,
+  SkipNextIcon,
+  SkipPreviousIcon,
+  TrashIcon,
+  YTSaveIcon,
+} from "@/ui/icons";
+import { SpinnerSteps } from "@/components/motion/loader";
+import {
+  libraryController,
+  playerController,
+  shallowEqual,
+  usePlayerSelector,
+  usePlayerSessionSelector,
+  useTrackLiked,
+} from "../../../player/playerStore";
+import type { PlayerSession } from "../../../player/PlayerController";
+import type { Artist, Lyrics, Track } from "../../../datasource/types";
+import { useArtistNavigation } from "../ArtistLinks";
+import { TrackArtwork } from "../TrackArtwork";
+import { getArtworkUrlCandidates } from "../../../datasource/youtube/artwork";
+import { shareContent } from "../../../internal/share";
+import { SeekBar } from "../player/SeekBar";
+import { useTrackContextMenu } from "../TrackContextMenu";
+import { formatMinutesSeconds } from "@/lib/utils";
+import {
+  findActiveLineIndex,
+  findActiveWordIndex,
+  getLineProgress,
+  isSyncedLyrics,
+} from "../../pages/lyricsTiming";
+import { OFFSET_STEP_SEC, setLyricsOffset, useLyricsOffset } from "../../settings/lyricsOffset";
+import { LYRICS_FONT_SCALES, setLyricsFontScale, useLyricsFontScale } from "../../settings/lyricsFontScale";
+import {
+  TRANSLATION_LANGUAGES,
+  TRANSLATION_OFF,
+  getLanguageLabel,
+  setLyricsTranslationLang,
+  useLyricsTranslationLang,
+} from "../../settings/lyricsTranslation";
+import { usePreferredLyricsSourceId } from "../../../internal/lyricsSourcePreference";
+import { translateLines } from "../../../datasource/translate";
+import { useReduceMotion } from "../../settings/renderEffects";
+import {
+  cancelDownload,
+  getOfflineStatus,
+  queueDownload,
+  removeDownload,
+} from "../../../player/offlineStore";
+import { playerUIStore, useIsMobileNowPlayingOpen } from "../../stores/playerUIStore";
+
+interface MobileNowPlayingModalProps {
+  isOpen?: boolean;
+  onClose?: () => void;
+  onOpenArtist?: (artist: Artist) => void;
+}
+
+type QueueSheetState = "collapsed" | "half" | "full";
+type AudioMode = "audio" | "video" | "lyrics";
+
+const EMPTY_QUEUE: Track[] = [];
+const EMPTY_UPCOMING_TRACKS: { track: Track; absoluteIndex: number; position: number }[] = [];
+
+function selectQueueSlice(session: PlayerSession | null) {
+  return {
+    queue: session?.queue ?? EMPTY_QUEUE,
+    queueIndex: session?.queueIndex ?? -1,
+    manualQueueLength: session?.manualQueueLength ?? 0,
+    stopAfterQueueIndex: session?.stopAfterQueueIndex ?? null,
+    queueWindowStart: session?.queueWindowStart ?? 0,
+    queueContext: session?.queueContext ?? null,
+    isPlaylistMode: session?.isPlaylistMode ?? false,
+  };
+}
+
+function queueSliceEqual(
+  a: ReturnType<typeof selectQueueSlice>,
+  b: ReturnType<typeof selectQueueSlice>,
+) {
+  return (
+    a.queueIndex === b.queueIndex &&
+    a.manualQueueLength === b.manualQueueLength &&
+    a.stopAfterQueueIndex === b.stopAfterQueueIndex &&
+    a.queueWindowStart === b.queueWindowStart &&
+    a.queueContext?.title === b.queueContext?.title &&
+    a.isPlaylistMode === b.isPlaylistMode &&
+    a.queue.length === b.queue.length &&
+    a.queue.every((track, index) => track === b.queue[index])
+  );
+}
+
+interface SwipeableQueueRowProps {
+  track: Track;
+  absoluteIndex: number;
+  isDragged: boolean;
+  onPlay: (absoluteIndex: number) => void;
+  onInstantPlay: (absoluteIndex: number, track: Track) => void;
+  onRemove: (absoluteIndex: number, track: Track) => void;
+  onDragStart: (e: React.PointerEvent, absoluteIndex: number) => void;
+  onDragMove: (e: React.PointerEvent) => void;
+  onDragEnd: (e: React.PointerEvent) => void;
+}
+
+const SwipeableQueueRow = memo(function SwipeableQueueRow({
+  track,
+  absoluteIndex,
+  isDragged,
+  onPlay,
+  onInstantPlay,
+  onRemove,
+  onDragStart,
+  onDragMove,
+  onDragEnd,
+}: SwipeableQueueRowProps) {
+  const rowElRef = useRef<HTMLDivElement | null>(null);
+  const leftActionRef = useRef<HTMLDivElement | null>(null);
+  const rightActionRef = useRef<HTMLDivElement | null>(null);
+  const touchStartXRef = useRef<number | null>(null);
+  const touchStartYRef = useRef<number | null>(null);
+  const currentOffsetRef = useRef<number>(0);
+  const isHorizontalSwipeRef = useRef<boolean | null>(null);
+
+  const handleTouchStart = (e: React.TouchEvent) => {
+    touchStartXRef.current = e.touches[0].clientX;
+    touchStartYRef.current = e.touches[0].clientY;
+    currentOffsetRef.current = 0;
+    isHorizontalSwipeRef.current = null;
+    if (rowElRef.current) {
+      rowElRef.current.style.transition = "none";
+      rowElRef.current.style.willChange = "transform";
+    }
+  };
+
+  const handleTouchMove = (e: React.TouchEvent) => {
+    if (touchStartXRef.current === null || touchStartYRef.current === null) return;
+    const deltaX = e.touches[0].clientX - touchStartXRef.current;
+    const deltaY = e.touches[0].clientY - touchStartYRef.current;
+
+    // Determine direction once beyond threshold
+    if (isHorizontalSwipeRef.current === null) {
+      if (Math.abs(deltaX) > 10 && Math.abs(deltaX) > Math.abs(deltaY) + 4) {
+        isHorizontalSwipeRef.current = true;
+      } else if (Math.abs(deltaY) > 8) {
+        isHorizontalSwipeRef.current = false;
+        return;
+      }
+    }
+
+    // Only handle horizontal swipe; let vertical scroll pass freely with 0 lag
+    if (isHorizontalSwipeRef.current === true) {
+      let clamped = deltaX;
+      if (clamped > 110) clamped = 110 + (clamped - 110) * 0.25;
+      if (clamped < -110) clamped = -110 + (clamped + 110) * 0.25;
+      currentOffsetRef.current = clamped;
+
+      if (rowElRef.current) {
+        rowElRef.current.style.transform = `translate3d(${clamped}px, 0, 0)`;
+      }
+
+      if (clamped > 0) {
+        if (leftActionRef.current) {
+          leftActionRef.current.style.opacity = String(Math.min(1, Math.max(0.15, clamped / 65)));
+        }
+        if (rightActionRef.current) {
+          rightActionRef.current.style.opacity = "0";
+        }
+      } else if (clamped < 0) {
+        if (rightActionRef.current) {
+          rightActionRef.current.style.opacity = String(Math.min(1, Math.max(0.15, Math.abs(clamped) / 65)));
+        }
+        if (leftActionRef.current) {
+          leftActionRef.current.style.opacity = "0";
+        }
+      } else {
+        if (leftActionRef.current) leftActionRef.current.style.opacity = "0";
+        if (rightActionRef.current) rightActionRef.current.style.opacity = "0";
+      }
+    }
+  };
+
+  const handleTouchEnd = () => {
+    if (touchStartXRef.current === null) return;
+    const offset = currentOffsetRef.current;
+    const isHorizontal = isHorizontalSwipeRef.current;
+
+    touchStartXRef.current = null;
+    touchStartYRef.current = null;
+    currentOffsetRef.current = 0;
+    isHorizontalSwipeRef.current = null;
+
+    if (isHorizontal) {
+      if (offset < -65) {
+        // SWIPE LEFT -> REMOVE
+        if (rowElRef.current) {
+          rowElRef.current.style.transition = "transform 0.18s ease-out, opacity 0.18s ease-out";
+          rowElRef.current.style.transform = "translate3d(-105%, 0, 0)";
+          rowElRef.current.style.opacity = "0";
+        }
+        setTimeout(() => {
+          onRemove(absoluteIndex, track);
+        }, 160);
+        return;
+      } else if (offset > 65) {
+        // SWIPE RIGHT -> INSTANT PLAY
+        if (rowElRef.current) {
+          rowElRef.current.style.transition = "transform 0.22s cubic-bezier(0.16, 1, 0.3, 1)";
+          rowElRef.current.style.transform = "translate3d(0, 0, 0)";
+        }
+        if (leftActionRef.current) leftActionRef.current.style.opacity = "0";
+        if (rightActionRef.current) rightActionRef.current.style.opacity = "0";
+        onInstantPlay(absoluteIndex, track);
+        return;
+      }
+    }
+
+    if (rowElRef.current) {
+      rowElRef.current.style.transition = "transform 0.22s cubic-bezier(0.16, 1, 0.3, 1)";
+      rowElRef.current.style.transform = "translate3d(0, 0, 0)";
+      rowElRef.current.style.willChange = "auto";
+    }
+    if (leftActionRef.current) leftActionRef.current.style.opacity = "0";
+    if (rightActionRef.current) rightActionRef.current.style.opacity = "0";
+  };
+
+  return (
+    <div
+      data-queue-index={absoluteIndex}
+      className={cn(
+        "relative rounded-2xl my-1.5 select-none touch-pan-y transition-colors duration-150",
+        isDragged && "z-40",
+      )}
+    >
+      {/* Ghost dashed placeholder behind elevated dragged card */}
+      {isDragged && (
+        <div className="absolute inset-0 rounded-2xl border-2 border-dashed border-primary/40 bg-primary/[0.04] pointer-events-none" />
+      )}
+
+      {/* 1. Left Action (Swipe Right): Instant Play */}
+      <div
+        ref={leftActionRef}
+        style={{ opacity: 0 }}
+        className="absolute inset-y-0 left-0 w-full flex items-center gap-2 pl-4 rounded-2xl pointer-events-none bg-gradient-to-r from-emerald-600/90 via-emerald-500/80 to-transparent text-white font-semibold text-xs"
+      >
+        <div className="flex size-7 items-center justify-center rounded-full bg-white text-emerald-700 shadow-md">
+          <PlayActiveIcon size={16} className="translate-x-0.5" />
+        </div>
+        <span className="text-sm font-bold tracking-wide drop-shadow-sm">Play Now</span>
+      </div>
+
+      {/* 2. Right Action (Swipe Left): Remove from Up Next */}
+      <div
+        ref={rightActionRef}
+        style={{ opacity: 0 }}
+        className="absolute inset-y-0 right-0 w-full flex items-center justify-end gap-2 pr-4 rounded-2xl pointer-events-none bg-gradient-to-l from-rose-600/90 via-rose-500/80 to-transparent text-white font-semibold text-xs"
+      >
+        <span className="text-sm font-bold tracking-wide drop-shadow-sm">Remove</span>
+        <div className="flex size-7 items-center justify-center rounded-full bg-white text-rose-700 shadow-md">
+          <TrashIcon size={16} />
+        </div>
+      </div>
+
+      {/* FOREGROUND ROW CARD - Systematic Floating Island Card */}
+      <div
+        ref={rowElRef}
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchEnd}
+        onClick={() => onPlay(absoluteIndex)}
+        className={cn(
+          "relative z-10 flex items-center justify-between gap-3 py-2.5 px-3 rounded-2xl border transition-colors duration-150 cursor-pointer",
+          isDragged
+            ? "bg-[#252528] border-primary/70 shadow-[0_20px_48px_rgba(0,0,0,0.95),0_0_28px_rgba(239,68,68,0.3)] ring-2 ring-primary/50"
+            : "bg-[#161618] hover:bg-[#1e1e22] active:bg-[#252528] border-white/10 shadow-xs",
+        )}
+      >
+        <div className="size-11 shrink-0 overflow-hidden rounded-xl shadow-sm border border-white/10 bg-black/40">
+          <TrackArtwork
+            artworkUrl={track.artworkUrl}
+            size={44}
+            className="size-full object-cover"
+          />
+        </div>
+
+        <div className="flex min-w-0 flex-1 flex-col justify-center">
+          <span
+            className={cn(
+              "truncate text-[13px] font-semibold leading-tight",
+              isDragged ? "text-primary font-bold" : "text-white",
+            )}
+          >
+            {track.title}
+          </span>
+          <span className="truncate text-[11px] font-medium text-white/60 leading-tight mt-0.5">
+            {track.artist || "Unknown Artist"}
+            {track.durationSec ? ` • ${formatMinutesSeconds(track.durationSec)}` : ""}
+          </span>
+        </div>
+
+        {/* Drag Handle with active indicator */}
+        <div
+          onPointerDown={(e) => onDragStart(e, absoluteIndex)}
+          onPointerMove={onDragMove}
+          onPointerUp={onDragEnd}
+          onPointerCancel={onDragEnd}
+          onTouchStart={(e) => e.stopPropagation()}
+          onTouchMove={(e) => e.stopPropagation()}
+          onTouchEnd={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+          className={cn(
+            "flex size-10 shrink-0 items-center justify-center rounded-xl touch-none transition-transform active:scale-90",
+            isDragged
+              ? "text-primary bg-primary/20 shadow-sm scale-110"
+              : "text-white/40 hover:text-white/80 active:text-white hover:bg-white/5",
+          )}
+          aria-label="Hold and drag to reorder"
+          title="Hold and drag to reorder"
+        >
+          <DragHandleIcon size={20} />
+        </div>
+      </div>
+    </div>
+  );
+});
+
+const ShimmerQueueRow = memo(function ShimmerQueueRow({ index }: { index: number }) {
+  return (
+    <div
+      style={{ animationDelay: `${index * 100}ms` }}
+      className="relative overflow-hidden flex items-center justify-between gap-3 py-2.5 px-3 rounded-2xl bg-[#171717] border border-white/10 my-1 shadow-xs"
+    >
+      {/* Shimmer light sweep */}
+      <div className="absolute inset-0 -translate-x-full animate-shimmer bg-gradient-to-r from-transparent via-white/10 to-transparent pointer-events-none" />
+
+      {/* Album Art Placeholder */}
+      <div className="size-11 shrink-0 rounded-xl bg-white/10 border border-white/5" />
+
+      {/* Text Lines */}
+      <div className="flex min-w-0 flex-1 flex-col gap-2">
+        <div
+          className="h-3.5 rounded-md bg-white/15"
+          style={{ width: `${60 + (index % 3) * 15}%` }}
+        />
+        <div
+          className="h-2.5 rounded-md bg-white/10"
+          style={{ width: `${35 + (index % 2) * 20}%` }}
+        />
+      </div>
+
+      {/* Drag handle placeholder */}
+      <div className="size-6 rounded-md bg-white/5 shrink-0" />
+    </div>
+  );
+});
+
+interface SleepTimerButtonProps {
+  onClick: () => void;
+}
+
+const SleepTimerButton = memo(function SleepTimerButton({ onClick }: SleepTimerButtonProps) {
+  const [sleepRemainingMs, setSleepRemainingMs] = useState<number | null>(() =>
+    playerController.getSleepTimerRemainingMs(),
+  );
+  const isSleepActive = sleepRemainingMs !== null;
+
+  useEffect(() => {
+    const tick = () => setSleepRemainingMs(playerController.getSleepTimerRemainingMs());
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={cn(
+        "relative flex size-10 items-center justify-center rounded-full transition-all active:scale-90",
+        isSleepActive
+          ? "text-primary font-bold bg-primary/20"
+          : "text-white/90 hover:text-white",
+      )}
+      aria-label="Sleep timer"
+      title="Sleep Timer"
+    >
+      <ClockIcon size={20} />
+      {isSleepActive && sleepRemainingMs !== null && (
+        <span className="absolute -bottom-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[9px] font-bold text-primary-foreground tabular-nums shadow-sm">
+          {Math.ceil(sleepRemainingMs / 60000)}m
+        </span>
+      )}
+    </button>
+  );
+});
+
+interface SleepTimerSheetProps {
+  isOpen: boolean;
+  onClose: () => void;
+  onTimerSet: (minutes: number | null) => void;
+}
+
+const SleepTimerSheet = memo(function SleepTimerSheet({
+  isOpen,
+  onClose,
+  onTimerSet,
+}: SleepTimerSheetProps) {
+  const [sleepRemainingMs, setSleepRemainingMs] = useState<number | null>(() =>
+    playerController.getSleepTimerRemainingMs(),
+  );
+  const isSleepActive = sleepRemainingMs !== null;
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const tick = () => setSleepRemainingMs(playerController.getSleepTimerRemainingMs());
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [isOpen]);
+
+  const handleSelect = (mins: number | null) => {
+    playerController.setSleepTimer(mins);
+    onTimerSet(mins);
+    onClose();
+  };
+
+  return (
+    <AnimatePresence>
+      {isOpen && (
+        <div className="fixed inset-0 z-[80] flex flex-col justify-end">
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={onClose}
+            className="absolute inset-0 bg-black/60"
+          />
+
+          <motion.div
+            initial={{ y: "100%" }}
+            animate={{ y: 0 }}
+            exit={{ y: "100%" }}
+            transition={{ type: "spring", damping: 28, stiffness: 320 }}
+            className="relative z-10 flex flex-col rounded-t-3xl bg-[#1c1c1e] border-t border-white/10 px-5 pt-4 pb-8 shadow-2xl"
+          >
+            <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-white/30" />
+
+            <div className="flex items-center justify-between pb-3 border-b border-white/10">
+              <div className="flex items-center gap-2">
+                <ClockIcon size={20} className="text-primary" />
+                <span className="text-base font-bold text-white">Sleep Timer</span>
+              </div>
+              {isSleepActive && sleepRemainingMs !== null && (
+                <span className="text-xs font-medium text-primary bg-primary/10 px-2.5 py-1 rounded-full tabular-nums">
+                  {formatMinutesSeconds(Math.ceil(sleepRemainingMs / 1000))} left
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-col gap-1.5 pt-3">
+              {[15, 30, 45, 60, 90].map((mins) => (
+                <button
+                  key={mins}
+                  type="button"
+                  onClick={() => handleSelect(mins)}
+                  className="flex items-center justify-between px-3.5 py-3 rounded-xl text-left text-sm font-medium text-white/90 hover:bg-white/10 active:bg-white/15 transition-colors"
+                >
+                  <span>{mins} minutes</span>
+                  {isSleepActive &&
+                    sleepRemainingMs !== null &&
+                    Math.ceil(sleepRemainingMs / 60000) === mins && (
+                      <CheckIcon size={18} className="text-primary" />
+                    )}
+                </button>
+              ))}
+
+              {isSleepActive && (
+                <button
+                  type="button"
+                  onClick={() => handleSelect(null)}
+                  className="flex items-center justify-between px-3.5 py-3 rounded-xl text-left text-sm font-semibold text-destructive hover:bg-destructive/10 active:bg-destructive/15 transition-colors mt-1 border-t border-white/5"
+                >
+                  <span>Turn off timer</span>
+                </button>
+              )}
+            </div>
+          </motion.div>
+        </div>
+      )}
+    </AnimatePresence>
+  );
+});
+
+export function MobileNowPlayingModal({
+  isOpen: propIsOpen,
+  onClose: propOnClose,
+  onOpenArtist,
+}: MobileNowPlayingModalProps) {
+  const storeIsOpen = useIsMobileNowPlayingOpen();
+  const isOpen = propIsOpen !== undefined ? propIsOpen : storeIsOpen;
+  const onClose = useCallback(() => {
+    if (propOnClose) {
+      propOnClose();
+    } else {
+      playerUIStore.setMobileNowPlayingOpen(false);
+    }
+  }, [propOnClose]);
+
+  // Mode toggles
+  const [queueSheetState, setQueueSheetState] = useState<QueueSheetState>("collapsed");
+  const videoSession = useVideoSession();
+  const [audioMode, setAudioMode] = useState<AudioMode>(() =>
+    videoSession.isVideoMode ? "video" : "audio",
+  );
+  const { videoStream, videoLoading, videoFrameReady, videoError } = videoSession;
+  const [showQualityMenu, setShowQualityMenu] = useState(false);
+  const [showVideoControls, setShowVideoControls] = useState(true);
+  const [isVideoFullscreen, setIsVideoFullscreen] = useState(false);
+  const videoControlsTimerRef = useRef<number | null>(null);
+  const modalVideoHostRef = useRef<HTMLDivElement | null>(null);
+  const ambientCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [isDisliked, setIsDisliked] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<"idle" | "saving" | "saved">("idle");
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const toastTimeoutRef = useRef<number | null>(null);
+
+  // Real-time zero-lag bottom sheet gesture refs
+  const sheetRef = useRef<HTMLDivElement | null>(null);
+  const sheetTouchStartYRef = useRef<number | null>(null);
+  const sheetTouchStartXRef = useRef<number | null>(null);
+  const sheetInitialPxRef = useRef<number>(0);
+  const isSheetDraggingRef = useRef(false);
+
+  // Double-tap 5-sec skip state & refs
+  const [skipAnimation, setSkipAnimation] = useState<{
+    side: "left" | "right";
+    seconds: number;
+    timestamp: number;
+  } | null>(null);
+  const skipAnimationTimeoutRef = useRef<number | null>(null);
+  const lastArtworkTapRef = useRef<{ time: number; side: "left" | "right" } | null>(null);
+  const lastArtworkTouchTimeRef = useRef(0);
+  const artworkTouchStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
+
+  const getSheetPxForState = useCallback((state: QueueSheetState) => {
+    if (typeof window === "undefined") return 0;
+    if (state === "full") return 0;
+    if (state === "half") return Math.round(window.innerHeight * 0.48);
+    return Math.max(0, window.innerHeight - 44);
+  }, []);
+
+  const getSheetTransform = useCallback((state: QueueSheetState) => {
+    if (state === "full") return "translate3d(0, 0%, 0)";
+    if (state === "half") return "translate3d(0, 48%, 0)";
+    return "translate3d(0, calc(100% - 44px), 0)";
+  }, []);
+
+  const navigateArtist = useArtistNavigation();
+
+  const handleArtistClick = (artistRef: { id?: string; name: string }) => {
+    onClose();
+    if (onOpenArtist) {
+      onOpenArtist({ id: artistRef.id ?? "", name: artistRef.name });
+    } else if (navigateArtist) {
+      navigateArtist({ id: artistRef.id ?? "", name: artistRef.name }, false);
+    }
+  };
+
+  // Lyrics state
+  const [lyrics, setLyrics] = useState<Lyrics | null>(null);
+  const [lyricsLoading, setLyricsLoading] = useState(false);
+  const [lyricsActiveIndex, setLyricsActiveIndex] = useState(-1);
+  const [lyricsActiveWordIndex, setLyricsActiveWordIndex] = useState(-1);
+  const [lyricsTranslations, setLyricsTranslations] = useState<string[] | null>(null);
+  const [lyricsReloadToken, setLyricsReloadToken] = useState(0);
+  const [isLyricsFollowPaused, setIsLyricsFollowPaused] = useState(false);
+  const [showTranslatePicker, setShowTranslatePicker] = useState(false);
+  const lyricsContainerRef = useRef<HTMLDivElement>(null);
+  const lyricsLineRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const isLyricsUserScrollingRef = useRef(false);
+  const userScrollResumeTimerRef = useRef<number | null>(null);
+
+  // Player state
+  const state = usePlayerSelector(
+    (player) => ({
+      currentTrack: player.currentTrack,
+      status: player.status,
+      playbackOrderMode: player.playbackOrderMode,
+      shuffleEnabled: player.shuffleEnabled,
+    }),
+    shallowEqual,
+  );
+  const { toggleTrackLike, rateTrack, openPlaylistPicker, openTrackMenu } = useTrackContextMenu();
+
+  // Queue state
+  const { queue, queueIndex, queueWindowStart, queueContext } = usePlayerSessionSelector(
+    selectQueueSlice,
+    queueSliceEqual,
+  );
+
+  const currentTrack = state.currentTrack;
+  const lyricsOffset = useLyricsOffset(currentTrack?.id);
+  const lyricsFontScale = useLyricsFontScale();
+  const translationLang = useLyricsTranslationLang();
+  const preferredLyricsSource = usePreferredLyricsSourceId();
+  const reduceMotion = useReduceMotion();
+  const isPlaying = state.status === "playing";
+  const isLoading = state.status === "loading";
+  const isShuffle = state.shuffleEnabled;
+  const isRepeatAll = state.playbackOrderMode === "repeat-all";
+  const isRepeatOne = state.playbackOrderMode === "repeat-one";
+
+  // HD artwork URL — maxresdefault for YouTube videos, large variant for music covers.
+  // The TrackArtwork component already handles this via its candidate ladder, but the
+  // ambient backdrop <div> loads the URL directly, so we pick the best candidate here.
+  const hdArtworkUrl = currentTrack?.artworkUrl
+    ? (getArtworkUrlCandidates(currentTrack.artworkUrl)[0] ?? currentTrack.artworkUrl)
+    : undefined;
+
+  // Instant reactive hook with 0ms delay across track switches
+  const isLiked = useTrackLiked(currentTrack?.id);
+
+  useEffect(() => {
+    setIsDisliked(false);
+  }, [currentTrack?.id]);
+
+  // downloadStatus is read per-render from the synchronous offline store.
+  // Previously we had useOfflineState() at the top of the component which caused
+  // the entire 1440-line modal to re-render on every download byte — moved to a
+  // targeted read here, which is safe because download events also trigger a
+  // re-render via the player state subscription when track changes.
+  const downloadStatus = currentTrack ? getOfflineStatus(currentTrack.id) : "absent";
+
+  // Calculate upcoming queue tracks (only compute when modal is actually open)
+  const upcomingTracks = useMemo(() => {
+    if (!isOpen) return EMPTY_UPCOMING_TRACKS;
+    const start = Math.max(queueIndex + 1, 0);
+    const entries: { track: Track; absoluteIndex: number; position: number }[] = [];
+    for (let offset = 0; start + offset < queue.length; offset += 1) {
+      entries.push({
+        track: queue[start + offset],
+        absoluteIndex: queueWindowStart + start + offset,
+        position: offset + 1,
+      });
+    }
+    return entries;
+  }, [isOpen, queue, queueIndex, queueWindowStart]);
+
+  // Touch gesture state references
+  const touchStartYRef = useRef<number | null>(null);
+  const touchStartXRef = useRef<number | null>(null);
+
+  // Reset states on modal close/open
+  useEffect(() => {
+    if (isOpen) {
+      setQueueSheetState("collapsed");
+    }
+  }, [isOpen]);
+
+  // Fetch lyrics when track, modal/mode, or preferred source setting changes
+  useEffect(() => {
+    if (!isOpen || !currentTrack || audioMode !== "lyrics") return;
+    let cancelled = false;
+    setLyricsLoading(true);
+    setLyrics(null);
+    setLyricsTranslations(null);
+    setLyricsActiveIndex(-1);
+    setLyricsActiveWordIndex(-1);
+    lyricsLineRefs.current = [];
+
+    playerController
+      .getLyrics(currentTrack)
+      .then((res) => {
+        if (!cancelled) setLyrics(res);
+      })
+      .catch(() => {
+        if (!cancelled) setLyrics(null);
+      })
+      .finally(() => {
+        if (!cancelled) setLyricsLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, currentTrack?.id, audioMode, preferredLyricsSource, lyricsReloadToken]);
+
+  // Translate lyrics whenever translation language setting or lyrics change
+  useEffect(() => {
+    setLyricsTranslations(null);
+    if (
+      !isOpen ||
+      audioMode !== "lyrics" ||
+      translationLang === TRANSLATION_OFF ||
+      !lyrics?.lines.length ||
+      !currentTrack
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    void translateLines(
+      lyrics.lines.map((line) => line.text),
+      translationLang,
+      `${currentTrack.id}:${lyrics.sourceId ?? ""}`,
+    )
+      .then((result) => {
+        if (!cancelled) setLyricsTranslations(result);
+      })
+      .catch(() => {
+        // Best-effort: original lyrics stay displayed
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, audioMode, lyrics, translationLang, currentTrack?.id]);
+
+  const scrollLyricsLineToCenter = useCallback((index: number, behavior: ScrollBehavior) => {
+    const lineEl = lyricsLineRefs.current[index];
+    const container = lyricsContainerRef.current;
+    if (!lineEl || !container) return;
+    const targetTop = Math.max(
+      0,
+      lineEl.offsetTop - container.clientHeight / 2 + lineEl.offsetHeight / 2,
+    );
+    container.scrollTo({ top: targetTop, behavior });
+  }, []);
+
+  // Re-center after font scale or translation heights change
+  useEffect(() => {
+    if (!isOpen || audioMode !== "lyrics" || isLyricsFollowPaused || lyricsActiveIndex < 0) return;
+    const id = requestAnimationFrame(() => {
+      scrollLyricsLineToCenter(lyricsActiveIndex, "auto");
+    });
+    return () => cancelAnimationFrame(id);
+  }, [isOpen, audioMode, lyricsFontScale, lyricsTranslations, isLyricsFollowPaused, scrollLyricsLineToCenter]);
+
+  // Track active lyric line & karaoke sweep in real-time (60fps when playing, 250ms when paused)
+  useEffect(() => {
+    if (!isOpen || audioMode !== "lyrics" || !lyrics || !isSyncedLyrics(lyrics)) {
+      setLyricsActiveIndex(-1);
+      setLyricsActiveWordIndex(-1);
+      return;
+    }
+
+    let currentLine = -1;
+    let currentWord = -1;
+    let initialized = false;
+    const duration = currentTrack?.durationSec;
+
+    const sample = () => {
+      const currentTime = playerController.getCurrentTime() + lyricsOffset;
+      const nextIndex = findActiveLineIndex(lyrics.lines, currentTime);
+      const nextWord =
+        nextIndex >= 0 ? findActiveWordIndex(lyrics.lines[nextIndex]?.words, currentTime) : -1;
+
+      if (nextIndex !== currentLine) {
+        currentLine = nextIndex;
+        setLyricsActiveIndex(nextIndex);
+        if (!isLyricsUserScrollingRef.current && nextIndex >= 0) {
+          const behavior: ScrollBehavior = !initialized || reduceMotion ? "auto" : "smooth";
+          requestAnimationFrame(() => {
+            scrollLyricsLineToCenter(nextIndex, behavior);
+          });
+        }
+      }
+      if (nextWord !== currentWord) {
+        currentWord = nextWord;
+        setLyricsActiveWordIndex(nextWord);
+      }
+
+      if (!reduceMotion && nextIndex >= 0) {
+        const progress = getLineProgress(lyrics.lines, nextIndex, currentTime, duration);
+        lyricsLineRefs.current[nextIndex]?.style.setProperty(
+          "--sweep",
+          `${(progress * 100).toFixed(1)}%`,
+        );
+      }
+      initialized = true;
+    };
+
+    isLyricsUserScrollingRef.current = false;
+    setIsLyricsFollowPaused(false);
+    sample();
+
+    if (!isPlaying) {
+      const interval = window.setInterval(sample, 250);
+      return () => window.clearInterval(interval);
+    }
+
+    let rafId = 0;
+    const tick = () => {
+      rafId = requestAnimationFrame(tick);
+      sample();
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [
+    isOpen,
+    audioMode,
+    lyrics,
+    lyricsOffset,
+    isPlaying,
+    reduceMotion,
+    currentTrack?.durationSec,
+    scrollLyricsLineToCenter,
+  ]);
+
+  // Keep modal's audioMode aligned with persistent Video mode across open/close
+  useEffect(() => {
+    if (!isOpen) {
+      setIsVideoFullscreen(false);
+      return;
+    }
+    if (videoSession.isVideoMode && audioMode === "audio") {
+      setAudioMode("video");
+    } else if (!videoSession.isVideoMode && audioMode === "video") {
+      setAudioMode("audio");
+      setIsVideoFullscreen(false);
+    }
+  }, [isOpen, videoSession.isVideoMode]);
+
+  const wasVideoFullscreenRef = useRef(false);
+  // Switch Android orientation & immersive bars only when entering/exiting Landscape Fullscreen
+  useEffect(() => {
+    const active = Boolean(isOpen && audioMode === "video" && isVideoFullscreen);
+    if (wasVideoFullscreenRef.current !== active) {
+      wasVideoFullscreenRef.current = active;
+      (window as unknown as { AndroidMediaBridge?: { setVideoFullscreen?: (l: boolean) => void } })
+        .AndroidMediaBridge?.setVideoFullscreen?.(active);
+    }
+    return () => {
+      if (wasVideoFullscreenRef.current) {
+        wasVideoFullscreenRef.current = false;
+        (window as unknown as { AndroidMediaBridge?: { setVideoFullscreen?: (l: boolean) => void } })
+          .AndroidMediaBridge?.setVideoFullscreen?.(false);
+      }
+    };
+  }, [isOpen, audioMode, isVideoFullscreen]);
+
+  // Mount the persistent <video> element into the modal's stage while open in Video mode
+  const showModalVideo = Boolean(
+    isOpen && audioMode === "video" && videoStream && videoStream.trackId === currentTrack?.id && !videoError,
+  );
+  useEffect(() => {
+    if (!showModalVideo || !modalVideoHostRef.current) {
+      videoSessionManager.setModalHost(null);
+      return;
+    }
+    videoSessionManager.setModalHost(
+      modalVideoHostRef.current,
+      isVideoFullscreen
+        ? "size-full object-contain bg-black pointer-events-none"
+        : "size-full object-cover scale-[1.02] bg-black pointer-events-none",
+    );
+    return () => {
+      videoSessionManager.setModalHost(null);
+    };
+  }, [showModalVideo, videoStream?.url]);
+
+  useEffect(() => {
+    if (!showModalVideo) return;
+    videoSessionManager.updateModalHostClassName(
+      isVideoFullscreen
+        ? "size-full object-contain bg-black pointer-events-none"
+        : "size-full object-cover scale-[1.02] bg-black pointer-events-none",
+    );
+  }, [showModalVideo, isVideoFullscreen]);
+
+  // Live YouTube Ambient Light: samples current video frames onto a 48x27 GPU-blurred canvas
+  // surrounding top, bottom, left, and right of the video stage (~18fps, 0% CPU when hidden or fullscreen).
+  useEffect(() => {
+    if (!showModalVideo || !videoFrameReady || isVideoFullscreen) return;
+    const canvas = ambientCanvasRef.current;
+    const videoEl = videoSessionManager.getVideoElement();
+    if (!canvas || !videoEl) return;
+
+    const ctx = canvas.getContext("2d", { alpha: false });
+    if (!ctx) return;
+
+    let rafId = 0;
+    let lastDraw = 0;
+    const drawAmbient = (now: number) => {
+      rafId = window.requestAnimationFrame(drawAmbient);
+      if (now - lastDraw < 55) return;
+      if (document.hidden || videoEl.readyState < 2) return;
+      lastDraw = now;
+      try {
+        ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+      } catch {
+        // Ignore cross-frame decode edge
+      }
+    };
+
+    rafId = window.requestAnimationFrame(drawAmbient);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [showModalVideo, videoFrameReady]);
+
+  // Auto-hide quality controls 3s after appearing (unless quality dropdown is open)
+  useEffect(() => {
+    if (videoControlsTimerRef.current) {
+      window.clearTimeout(videoControlsTimerRef.current);
+      videoControlsTimerRef.current = null;
+    }
+    if (!isOpen || audioMode !== "video" || !showVideoControls || showQualityMenu) return;
+    videoControlsTimerRef.current = window.setTimeout(() => {
+      setShowVideoControls(false);
+    }, 3000);
+    return () => {
+      if (videoControlsTimerRef.current) {
+        window.clearTimeout(videoControlsTimerRef.current);
+        videoControlsTimerRef.current = null;
+      }
+    };
+  }, [isOpen, audioMode, showVideoControls, showQualityMenu, videoStream?.url]);
+
+  const showToast = (msg: string) => {
+    setToastMessage(msg);
+    if (toastTimeoutRef.current) window.clearTimeout(toastTimeoutRef.current);
+    toastTimeoutRef.current = window.setTimeout(() => setToastMessage(null), 2500);
+  };
+
+  const [isSleepTimerSheetOpen, setIsSleepTimerSheetOpen] = useState(false);
+
+  const handleTimerSet = (minutes: number | null) => {
+    if (minutes !== null) {
+      showToast(`Sleep timer set for ${minutes} min`);
+    } else {
+      showToast("Sleep timer turned off");
+    }
+  };
+
+  // Header "Playing from" label
+  const playingFromTitle =
+    queueContext?.title
+      ? (queueContext.type === "radio" ? queueContext.title : queueContext.title)
+      : currentTrack?.title
+      ? `${currentTrack.title} Radio`
+      : currentTrack?.album || (currentTrack?.artist ? `${currentTrack.artist} Radio` : "Up Next");
+
+  // Android Hardware Back Button interception for modal & Up Next queue sheet
+  useEffect(() => {
+    if (!isOpen) return;
+    const win = window as unknown as { __active_modal_back?: () => boolean };
+    win.__active_modal_back = () => {
+      // 1. If sleep timer is open, close sleep timer first
+      if (isSleepTimerSheetOpen) {
+        setIsSleepTimerSheetOpen(false);
+        return true;
+      }
+      // 1b. If in Portrait Fullscreen video mode, exit fullscreen first
+      if (isVideoFullscreen) {
+        setIsVideoFullscreen(false);
+        return true;
+      }
+      // 2. If Up Next queue sheet is open (half or full), collapse it back to normal player
+      if (queueSheetState !== "collapsed") {
+        setQueueSheetState("collapsed");
+        return true;
+      }
+      // 3. If in lyrics mode, switch back to normal player view
+      if (audioMode === "lyrics") {
+        setAudioMode("audio");
+        return true;
+      }
+      // 4. If normal player, smoothly minimize player (returning to current page)
+      if (isOpen) {
+        onClose();
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      delete win.__active_modal_back;
+    };
+  }, [isOpen, isSleepTimerSheetOpen, isVideoFullscreen, queueSheetState, audioMode, onClose]);
+
+  // Realistic/stable like count formatted like YouTube Music (e.g. 11K)
+  const likeCountText = useMemo(() => {
+    if (!currentTrack || currentTrack.source === "local" || currentTrack.id.startsWith("local:")) {
+      return "";
+    }
+    if (currentTrack.viewCount) {
+      const approx = Math.max(1000, Math.round(currentTrack.viewCount * 0.04));
+      if (approx >= 1_000_000) return `${(approx / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+      if (approx >= 1_000) return `${Math.round(approx / 1_000)}K`;
+      return `${approx}`;
+    }
+    // Stable pseudo-hash based on track id so count doesn't jump randomly
+    let hash = 0;
+    for (let i = 0; i < currentTrack.id.length; i++) {
+      hash = (hash * 31 + currentTrack.id.charCodeAt(i)) & 0xfffff;
+    }
+    const count = 5 + (hash % 90);
+    return `${count}K`;
+  }, [currentTrack]);
+
+  // Save upcoming queue as a new playlist
+  const handleSaveQueueAsPlaylist = async () => {
+    if (saveStatus !== "idle") return;
+    const isRemoteTrack = (track: Track) =>
+      track.source !== "local" && !track.id.startsWith("local:");
+    const trackIds = [
+      ...(currentTrack && isRemoteTrack(currentTrack) ? [currentTrack.id] : []),
+      ...upcomingTracks
+        .map((entry) => entry.track)
+        .filter(isRemoteTrack)
+        .map((track) => track.id),
+    ];
+    if (trackIds.length === 0) {
+      showToast("Local tracks can't be saved to YouTube playlists");
+      return;
+    }
+    setSaveStatus("saving");
+    const title = currentTrack?.album
+      ? `${currentTrack.album} Queue`
+      : currentTrack?.title
+      ? `${currentTrack.title} Mix`
+      : "My Queue";
+    try {
+      await libraryController.createPlaylist(title, { trackIds });
+      setSaveStatus("saved");
+      showToast("Saved queue to playlists!");
+      setTimeout(() => setSaveStatus("idle"), 2500);
+    } catch {
+      setSaveStatus("idle");
+    }
+  };
+
+
+  // Handle Like
+  const handleToggleLike = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!currentTrack || currentTrack.source === "local") return;
+    if (isDisliked) setIsDisliked(false);
+    void toggleTrackLike(currentTrack);
+  };
+
+  // Handle Dislike
+  const handleToggleDislike = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!currentTrack || currentTrack.source === "local") return;
+    const nextDisliked = !isDisliked;
+    setIsDisliked(nextDisliked);
+    void rateTrack(currentTrack, nextDisliked ? "dislike" : "none");
+  };
+
+  // Handle Save
+  const handleSaveToPlaylist = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!currentTrack) return;
+    openPlaylistPicker(currentTrack);
+  };
+
+  // Handle Download
+  const handleToggleDownload = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!currentTrack) return;
+    if (downloadStatus === "ready") {
+      void removeDownload(currentTrack.id);
+      showToast("Download removed");
+    } else if (downloadStatus === "downloading" || downloadStatus === "queued") {
+      cancelDownload(currentTrack.id);
+      showToast("Download cancelled");
+    } else {
+      queueDownload(currentTrack);
+      showToast("Downloading track...");
+    }
+  };
+
+  // Handle Share button
+  const handleShare = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!currentTrack) return;
+    const shareUrl = `https://music.youtube.com/watch?v=${encodeURIComponent(currentTrack.id)}`;
+    const result = await shareContent({
+      title: currentTrack.title,
+      text: `Listening to ${currentTrack.title} by ${currentTrack.artist}`,
+      url: shareUrl,
+    });
+    if (result.copied) {
+      showToast("Link copied to clipboard!");
+    }
+  };
+
+  // Switch between song, video, and lyrics view; collapse queue sheet when entering lyrics
+  const handleSetAudioMode = (mode: AudioMode) => {
+    setAudioMode(mode);
+    if (mode === "video") {
+      videoSessionManager.setVideoMode(true);
+      setShowVideoControls(true);
+      setShowQualityMenu(false);
+    } else if (mode === "audio") {
+      videoSessionManager.setVideoMode(false);
+      setShowQualityMenu(false);
+      setIsVideoFullscreen(false);
+    }
+    if (mode === "lyrics" && queueSheetState !== "collapsed") {
+      setQueueSheetState("collapsed");
+      setIsVideoFullscreen(false);
+    } else if (mode === "lyrics") {
+      setIsVideoFullscreen(false);
+    }
+  };
+
+  // Pause auto-scroll only on manual user touch/wheel, never on programmatic scrollTo()
+  const handleLyricsUserScroll = () => {
+    isLyricsUserScrollingRef.current = true;
+    setIsLyricsFollowPaused(true);
+    if (userScrollResumeTimerRef.current) window.clearTimeout(userScrollResumeTimerRef.current);
+    userScrollResumeTimerRef.current = window.setTimeout(() => {
+      isLyricsUserScrollingRef.current = false;
+      setIsLyricsFollowPaused(false);
+    }, 3500);
+  };
+
+  const resumeLyricsFollow = () => {
+    if (userScrollResumeTimerRef.current) {
+      window.clearTimeout(userScrollResumeTimerRef.current);
+      userScrollResumeTimerRef.current = null;
+    }
+    isLyricsUserScrollingRef.current = false;
+    setIsLyricsFollowPaused(false);
+    if (lyricsActiveIndex >= 0) {
+      scrollLyricsLineToCenter(lyricsActiveIndex, reduceMotion ? "auto" : "smooth");
+    }
+  };
+
+  // Trigger double-tap 5s skip on artwork (left = -5s, right = +5s). Single tap does NOTHING.
+  const triggerDoubleTap = useCallback(
+    (side: "left" | "right") => {
+      if (!currentTrack) return;
+      const now = Date.now();
+      const lastTap = lastArtworkTapRef.current;
+
+      if (
+        lastTap &&
+        lastTap.side === side &&
+        now - lastTap.time < 420
+      ) {
+        lastArtworkTapRef.current = null;
+        const delta = side === "right" ? 5 : -5;
+        const current = playerController.getCurrentTime();
+        const duration = currentTrack.durationSec || Infinity;
+        const target = Math.max(0, Math.min(current + delta, duration));
+        void playerController.seekTo(target);
+
+        setSkipAnimation({ side, seconds: 5, timestamp: now });
+        if (skipAnimationTimeoutRef.current) {
+          window.clearTimeout(skipAnimationTimeoutRef.current);
+        }
+        skipAnimationTimeoutRef.current = window.setTimeout(() => {
+          setSkipAnimation(null);
+        }, 650);
+
+        if (typeof navigator !== "undefined" && navigator.vibrate) {
+          try {
+            navigator.vibrate(25);
+          } catch {
+            // ignore
+          }
+        }
+      } else {
+        // First tap / single click: record tap timestamp, and in Video mode toggle quality overlay
+        lastArtworkTapRef.current = { time: now, side };
+        if (audioMode === "video") {
+          setShowQualityMenu(false);
+          setShowVideoControls((prev) => !prev);
+        }
+      }
+    },
+    [currentTrack, playerController, audioMode],
+  );
+
+  const handleArtworkTouchStart = useCallback((e: React.TouchEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    if (e.touches.length === 0) return;
+    artworkTouchStartRef.current = {
+      x: e.touches[0].clientX,
+      y: e.touches[0].clientY,
+      time: Date.now(),
+    };
+  }, []);
+
+  const handleArtworkTouchMove = useCallback((e: React.TouchEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+  }, []);
+
+  const handleArtworkTouchEnd = useCallback(
+    (e: React.TouchEvent<HTMLDivElement>) => {
+      e.stopPropagation();
+      lastArtworkTouchTimeRef.current = Date.now();
+      if (!artworkTouchStartRef.current || e.changedTouches.length === 0) return;
+
+      const touch = e.changedTouches[0];
+      const deltaX = touch.clientX - artworkTouchStartRef.current.x;
+      const deltaY = touch.clientY - artworkTouchStartRef.current.y;
+      const duration = Date.now() - artworkTouchStartRef.current.time;
+      artworkTouchStartRef.current = null;
+
+      // 1. Vertical Swipe on Poster:
+      if (Math.abs(deltaY) > 28 && Math.abs(deltaY) > Math.abs(deltaX)) {
+        if (deltaY > 28) {
+          // Swiped DOWN on poster -> collapse queue if open, or minimize player to mini player!
+          if (queueSheetState === "full") {
+            setQueueSheetState("half");
+          } else if (queueSheetState === "half") {
+            setQueueSheetState("collapsed");
+          } else {
+            onClose();
+          }
+          return;
+        } else if (deltaY < -28) {
+          // Swiped UP on poster -> open Up Next playing queue!
+          if (queueSheetState === "collapsed") {
+            setQueueSheetState("half");
+          } else if (queueSheetState === "half") {
+            setQueueSheetState("full");
+          }
+          return;
+        }
+      }
+
+      // 2. Tap on Poster:
+      if (Math.abs(deltaX) < 20 && Math.abs(deltaY) < 20 && duration < 400) {
+        const rect = e.currentTarget.getBoundingClientRect();
+        const clickX = touch.clientX - rect.left;
+        const isRight = clickX > rect.width / 2;
+        const side: "left" | "right" = isRight ? "right" : "left";
+        triggerDoubleTap(side);
+      }
+    },
+    [queueSheetState, onClose, triggerDoubleTap],
+  );
+
+  // Mouse fallback for double-click on desktop
+  const handleArtworkClick = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      e.stopPropagation();
+      // If a touch was just handled, ignore synthesized mouse click
+      if (Date.now() - lastArtworkTouchTimeRef.current < 500) {
+        return;
+      }
+      const rect = e.currentTarget.getBoundingClientRect();
+      const clickX = e.clientX - rect.left;
+      const isRight = clickX > rect.width / 2;
+      const side: "left" | "right" = isRight ? "right" : "left";
+      triggerDoubleTap(side);
+    },
+    [triggerDoubleTap],
+  );
+
+  // Handle touch events on the drag handle / sheet header with real-time tracking
+  const handleSheetTouchStart = (e: React.TouchEvent) => {
+    sheetTouchStartYRef.current = e.touches[0].clientY;
+    sheetTouchStartXRef.current = e.touches[0].clientX;
+    sheetInitialPxRef.current = getSheetPxForState(queueSheetState);
+    isSheetDraggingRef.current = false;
+    if (sheetRef.current) {
+      sheetRef.current.style.transition = "none";
+    }
+  };
+
+  const handleSheetTouchMove = (e: React.TouchEvent) => {
+    if (sheetTouchStartYRef.current === null || sheetTouchStartXRef.current === null) return;
+    const deltaY = e.touches[0].clientY - sheetTouchStartYRef.current;
+    const deltaX = e.touches[0].clientX - sheetTouchStartXRef.current;
+
+    if (!isSheetDraggingRef.current) {
+      if (Math.abs(deltaY) > 6 && Math.abs(deltaY) > Math.abs(deltaX)) {
+        isSheetDraggingRef.current = true;
+      } else if (Math.abs(deltaX) > 12) {
+        return;
+      }
+    }
+
+    if (isSheetDraggingRef.current && sheetRef.current) {
+      const maxPx = Math.max(0, window.innerHeight - 52);
+      const targetPx = Math.max(0, Math.min(maxPx, sheetInitialPxRef.current + deltaY));
+      sheetRef.current.style.transform = `translate3d(0, ${targetPx}px, 0)`;
+    }
+  };
+
+  const handleSheetTouchEnd = (e: React.TouchEvent) => {
+    if (sheetTouchStartYRef.current === null) return;
+    const deltaY = e.changedTouches[0].clientY - sheetTouchStartYRef.current;
+    const wasDragging = isSheetDraggingRef.current;
+
+    sheetTouchStartYRef.current = null;
+    sheetTouchStartXRef.current = null;
+    isSheetDraggingRef.current = false;
+
+    let nextState: QueueSheetState = queueSheetState;
+
+    if (wasDragging || Math.abs(deltaY) > 18) {
+      if (queueSheetState === "collapsed") {
+        if (deltaY < -180) {
+          nextState = "full";
+        } else if (deltaY < -18) {
+          nextState = "half";
+        } else {
+          nextState = "collapsed";
+        }
+      } else if (queueSheetState === "half") {
+        if (deltaY < -40) {
+          nextState = "full";
+        } else if (deltaY > 20) {
+          nextState = "collapsed";
+        } else {
+          nextState = "half";
+        }
+      } else if (queueSheetState === "full") {
+        if (deltaY > 160) {
+          nextState = "collapsed";
+        } else if (deltaY > 25) {
+          nextState = "half";
+        } else {
+          nextState = "full";
+        }
+      }
+    }
+
+    if (sheetRef.current) {
+      sheetRef.current.style.transition = "transform 0.28s cubic-bezier(0.25, 1, 0.5, 1)";
+      sheetRef.current.style.transform = getSheetTransform(nextState);
+    }
+    setQueueSheetState(nextState);
+  };
+
+  // Main player background swipe gestures (swipe up opens Up Next; swipe down minimizes/collapses)
+  const mainPlayerTouchStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  const handleMainPlayerTouchStart = useCallback((e: React.TouchEvent) => {
+    if (e.touches.length === 0) return;
+    mainPlayerTouchStartRef.current = {
+      x: e.touches[0].clientX,
+      y: e.touches[0].clientY,
+    };
+  }, []);
+
+  const handleMainPlayerTouchEnd = useCallback(
+    (e: React.TouchEvent) => {
+      if (!mainPlayerTouchStartRef.current || e.changedTouches.length === 0) return;
+      const touch = e.changedTouches[0];
+      const deltaX = touch.clientX - mainPlayerTouchStartRef.current.x;
+      const deltaY = touch.clientY - mainPlayerTouchStartRef.current.y;
+      mainPlayerTouchStartRef.current = null;
+
+      if (Math.abs(deltaY) > 28 && Math.abs(deltaY) > Math.abs(deltaX)) {
+        if (deltaY < -28) {
+          // SWIPE UP anywhere on main player -> Open Up Next Queue!
+          if (queueSheetState === "collapsed") {
+            setQueueSheetState("half");
+          } else if (queueSheetState === "half") {
+            setQueueSheetState("full");
+          }
+        } else if (deltaY > 28) {
+          // SWIPE DOWN -> if Up Next is open, collapse it; if already collapsed, minimize to miniplayer!
+          if (queueSheetState === "full") {
+            setQueueSheetState("half");
+          } else if (queueSheetState === "half") {
+            setQueueSheetState("collapsed");
+          } else {
+            onClose();
+          }
+        }
+      }
+    },
+    [queueSheetState, onClose],
+  );
+
+  // Header specific touch gestures (swipe down anywhere on header minimizes)
+  const handleHeaderTouchStart = (e: React.TouchEvent) => {
+    touchStartYRef.current = e.touches[0].clientY;
+    touchStartXRef.current = e.touches[0].clientX;
+  };
+
+  const handleHeaderTouchEnd = (e: React.TouchEvent) => {
+    if (touchStartYRef.current === null) return;
+    const deltaY = e.changedTouches[0].clientY - touchStartYRef.current;
+    const deltaX = touchStartXRef.current
+      ? e.changedTouches[0].clientX - touchStartXRef.current
+      : 0;
+    touchStartYRef.current = null;
+    touchStartXRef.current = null;
+
+    if (deltaY > 25 && Math.abs(deltaY) > Math.abs(deltaX)) {
+      onClose();
+    }
+  };
+
+  // Queue list scroll container top pull-down handling
+  const queueTouchStartYRef = useRef<number | null>(null);
+  const queueScrollTopRef = useRef<number>(0);
+
+  const handleQueueListTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    queueTouchStartYRef.current = e.touches[0].clientY;
+    queueScrollTopRef.current = e.currentTarget.scrollTop;
+  };
+
+  const handleQueueListTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (queueTouchStartYRef.current === null) return;
+    const deltaY = e.changedTouches[0].clientY - queueTouchStartYRef.current;
+
+    if (queueScrollTopRef.current <= 12 && deltaY > 24) {
+      if (queueSheetState === "full") {
+        setQueueSheetState("half");
+      } else if (queueSheetState === "half") {
+        setQueueSheetState("collapsed");
+      }
+    }
+    queueTouchStartYRef.current = null;
+  };
+
+  // Drag-to-reorder track in queue state (zero React re-renders during active drag)
+  const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
+
+  const pointerDragRef = useRef<{
+    pointerId: number;
+    sourceIndex: number;
+    startY: number;
+    lastClientY: number;
+    startScrollTop: number;
+    containerTop: number;
+    containerBottom: number;
+    stepPx: number;
+    isDragging: boolean;
+    rows: Array<{
+      index: number;
+      el: HTMLElement;
+      top: number;
+      bottom: number;
+      midY: number;
+      currentShift: number;
+    }>;
+  } | null>(null);
+  const dragRafRef = useRef<number | null>(null);
+  const dropTargetRef = useRef<{ index: number; insertAfter: boolean } | null>(null);
+  const isDraggingRef = useRef(false);
+  const dragRowElRef = useRef<HTMLElement | null>(null);
+  const queueScrollContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const handlePlayQueueTrack = useCallback((absoluteIndex: number) => {
+    if (!isDraggingRef.current) {
+      void playerController.playQueueTrackAt(absoluteIndex);
+    }
+  }, []);
+
+  const handleInstantPlayTrack = useCallback((absoluteIndex: number, track: Track) => {
+    showToast(`Playing ${track.title}`);
+    void playerController.playQueueTrackAt(absoluteIndex);
+  }, []);
+
+  const handleRemoveTrack = useCallback((absoluteIndex: number, _track: Track) => {
+    playerController.removeFromQueueAt(absoluteIndex);
+    showToast("Removed from Up Next");
+  }, []);
+
+  const handleRowDragStart = useCallback((e: React.PointerEvent, absoluteIndex: number) => {
+    e.stopPropagation();
+    const handleEl = e.currentTarget as HTMLElement;
+    const rowContainer = handleEl.closest<HTMLElement>("[data-queue-index]");
+    if (!rowContainer) return;
+
+    try {
+      handleEl.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignored if pointer capture fails
+    }
+
+    const container = queueScrollContainerRef.current;
+    const containerRect = container?.getBoundingClientRect();
+    const rows = container
+      ? Array.from(container.querySelectorAll<HTMLElement>("[data-queue-index]"))
+          .map((el) => {
+            const rect = el.getBoundingClientRect();
+            return {
+              index: Number(el.dataset.queueIndex),
+              el,
+              top: rect.top,
+              bottom: rect.bottom,
+              midY: rect.top + rect.height / 2,
+              currentShift: 0,
+            };
+          })
+          .sort((a, b) => a.index - b.index)
+      : [];
+
+    const stepPx =
+      rows.length >= 2
+        ? Math.max(1, rows[1].top - rows[0].top)
+        : Math.max(1, rowContainer.getBoundingClientRect().height + 6);
+
+    pointerDragRef.current = {
+      pointerId: e.pointerId,
+      sourceIndex: absoluteIndex,
+      startY: e.clientY,
+      lastClientY: e.clientY,
+      startScrollTop: container?.scrollTop ?? 0,
+      containerTop: containerRect?.top ?? 0,
+      containerBottom: containerRect?.bottom ?? (typeof window !== "undefined" ? window.innerHeight : 800),
+      stepPx,
+      isDragging: false,
+      rows,
+    };
+    dragRowElRef.current = rowContainer;
+    dropTargetRef.current = null;
+  }, []);
+
+  const applyDragFrame = useCallback(() => {
+    dragRafRef.current = null;
+    const drag = pointerDragRef.current;
+    if (!drag || !drag.isDragging) return;
+
+    const container = queueScrollContainerRef.current;
+    if (container) {
+      const topDist = drag.lastClientY - drag.containerTop;
+      const bottomDist = drag.containerBottom - drag.lastClientY;
+      if (topDist < 52 && topDist > -24) {
+        container.scrollTop -= 9;
+      } else if (bottomDist < 52 && bottomDist > -24) {
+        container.scrollTop += 9;
+      }
+    }
+
+    const scrollDelta = (container?.scrollTop ?? drag.startScrollTop) - drag.startScrollTop;
+    const translationY = (drag.lastClientY - drag.startY) + scrollDelta;
+
+    if (dragRowElRef.current) {
+      dragRowElRef.current.style.transform = `translate3d(0, ${translationY}px, 0) scale(1.02)`;
+    }
+
+    const effectiveY = drag.lastClientY + scrollDelta;
+    let targetRow = drag.rows.find((r) => r.index !== drag.sourceIndex && effectiveY >= r.top && effectiveY <= r.bottom);
+    if (!targetRow && drag.rows.length > 0) {
+      const firstOther = drag.rows.find((r) => r.index !== drag.sourceIndex);
+      const lastOther = [...drag.rows].reverse().find((r) => r.index !== drag.sourceIndex);
+      if (firstOther && effectiveY < firstOther.top) {
+        targetRow = firstOther;
+      } else if (lastOther && effectiveY > lastOther.bottom) {
+        targetRow = lastOther;
+      }
+    }
+
+    if (!targetRow) return;
+
+    const insertAfter = effectiveY >= targetRow.midY;
+    const newDrop = { index: targetRow.index, insertAfter };
+    if (
+      !dropTargetRef.current ||
+      dropTargetRef.current.index !== newDrop.index ||
+      dropTargetRef.current.insertAfter !== newDrop.insertAfter
+    ) {
+      if (typeof navigator !== "undefined" && navigator.vibrate) {
+        try {
+          navigator.vibrate(8);
+        } catch {
+          // Ignore
+        }
+      }
+      dropTargetRef.current = newDrop;
+    }
+
+    const destSlot =
+      drag.sourceIndex < targetRow.index
+        ? (insertAfter ? targetRow.index : targetRow.index - 1)
+        : (insertAfter ? targetRow.index + 1 : targetRow.index);
+
+    for (const row of drag.rows) {
+      if (row.index === drag.sourceIndex) continue;
+      let nextShift = 0;
+      if (drag.sourceIndex < destSlot && row.index > drag.sourceIndex && row.index <= destSlot) {
+        nextShift = -drag.stepPx;
+      } else if (drag.sourceIndex > destSlot && row.index >= destSlot && row.index < drag.sourceIndex) {
+        nextShift = drag.stepPx;
+      }
+      if (row.currentShift !== nextShift) {
+        row.currentShift = nextShift;
+        row.el.style.transform = nextShift === 0 ? "translate3d(0, 0, 0)" : `translate3d(0, ${nextShift}px, 0)`;
+      }
+    }
+
+    // Keep auto-scrolling smoothly if finger is held near edge
+    if (container && ((drag.lastClientY - drag.containerTop < 52) || (drag.containerBottom - drag.lastClientY < 52))) {
+      dragRafRef.current = requestAnimationFrame(applyDragFrame);
+    }
+  }, []);
+
+  const handleRowDragMove = useCallback((e: React.PointerEvent) => {
+    const drag = pointerDragRef.current;
+    if (!drag || e.pointerId !== drag.pointerId) return;
+
+    drag.lastClientY = e.clientY;
+    const deltaY = e.clientY - drag.startY;
+
+    if (!drag.isDragging && Math.abs(deltaY) > 4) {
+      drag.isDragging = true;
+      isDraggingRef.current = true;
+      setDraggedIndex(drag.sourceIndex);
+
+      if (typeof navigator !== "undefined" && navigator.vibrate) {
+        try {
+          navigator.vibrate(20);
+        } catch {
+          // Ignore
+        }
+      }
+
+      if (dragRowElRef.current) {
+        dragRowElRef.current.style.transition = "none";
+        dragRowElRef.current.style.zIndex = "50";
+        dragRowElRef.current.style.willChange = "transform";
+      }
+      for (const row of drag.rows) {
+        if (row.index !== drag.sourceIndex) {
+          row.el.style.willChange = "transform";
+          row.el.style.transition = "transform 160ms cubic-bezier(0.2, 0.9, 0.3, 1)";
+        }
+      }
+    }
+
+    if (!drag.isDragging) return;
+    if (dragRafRef.current === null) {
+      dragRafRef.current = requestAnimationFrame(applyDragFrame);
+    }
+  }, [applyDragFrame]);
+
+  const handleRowDragEnd = useCallback((e: React.PointerEvent) => {
+    const drag = pointerDragRef.current;
+    if (!drag || e.pointerId !== drag.pointerId) return;
+
+    if (dragRafRef.current !== null) {
+      cancelAnimationFrame(dragRafRef.current);
+      dragRafRef.current = null;
+    }
+
+    try {
+      (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+    } catch {
+      // Ignore
+    }
+
+    for (const row of drag.rows) {
+      row.el.style.transition = "";
+      row.el.style.transform = "";
+      row.el.style.willChange = "";
+    }
+
+    if (dragRowElRef.current) {
+      dragRowElRef.current.style.transition = "";
+      dragRowElRef.current.style.transform = "";
+      dragRowElRef.current.style.zIndex = "";
+      dragRowElRef.current.style.willChange = "auto";
+    }
+
+    const drop = dropTargetRef.current;
+    if (drag.isDragging && drop && drop.index !== drag.sourceIndex) {
+      if (typeof navigator !== "undefined" && navigator.vibrate) {
+        try {
+          navigator.vibrate(15);
+        } catch {
+          // Ignore
+        }
+      }
+      playerController.moveQueueTrack(drag.sourceIndex, drop.index, drop.insertAfter);
+    }
+
+    pointerDragRef.current = null;
+    dragRowElRef.current = null;
+    dropTargetRef.current = null;
+    setDraggedIndex(null);
+
+    setTimeout(() => {
+      isDraggingRef.current = false;
+    }, 60);
+  }, []);
+
+  return (
+    <AnimatePresence>
+      {isOpen && (
+        <motion.div
+          key="mobile-now-playing-modal"
+          initial={{ y: "100%" }}
+          animate={{ y: 0 }}
+          exit={{ y: "100%" }}
+          transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+          className="fixed inset-0 z-50 flex flex-col bg-[#050505] text-foreground select-none overflow-hidden transform-gpu will-change-transform"
+        >
+          {/* Full-screen Ambient Light (disabled in fullscreen video to avoid GPU blur compositing overhead) */}
+          {isVideoFullscreen && audioMode === "video" ? null : showModalVideo && videoFrameReady ? (
+            <>
+              <canvas
+                ref={ambientCanvasRef}
+                width={64}
+                height={36}
+                aria-hidden="true"
+                className="absolute inset-0 -z-20 size-full pointer-events-none scale-110 object-cover opacity-75 blur-[18px] saturate-150 brightness-110 transform-gpu"
+              />
+              <div className="absolute inset-0 -z-10 pointer-events-none bg-gradient-to-b from-black/35 via-[#0a0a0a]/45 to-[#050505]/85" />
+            </>
+          ) : (
+            <>
+              {hdArtworkUrl && (
+                <div
+                  key={hdArtworkUrl}
+                  aria-hidden="true"
+                  className="absolute inset-0 -z-20 pointer-events-none scale-115 bg-cover bg-center opacity-75 blur-[22px] saturate-150 brightness-110 transform-gpu transition-all duration-300"
+                  style={{
+                    backgroundImage: `url("${hdArtworkUrl}")`,
+                  }}
+                />
+              )}
+              <div className="absolute inset-0 -z-10 pointer-events-none bg-gradient-to-b from-black/35 via-[#0a0a0a]/45 to-[#050505]/85" />
+            </>
+          )}
+
+          {/* ── TOP HEADER (Chevron, Headphones/Lyrics Switcher, 3-Dots) ── */}
+          {queueSheetState !== "full" && !isVideoFullscreen && (
+            <header
+              onTouchStart={handleHeaderTouchStart}
+              onTouchEnd={handleHeaderTouchEnd}
+              className="relative flex items-center justify-between px-3 pt-9 pb-2 z-20 transition-colors duration-200"
+            >
+              {/* Minimize button (Sleek modern chevron capsule) */}
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onClose();
+                }}
+                className="group/min flex size-10 items-center justify-center rounded-full text-white/90 hover:text-white bg-white/[0.10] hover:bg-white/[0.16] active:bg-white/25 border border-white/15 shadow-[0_4px_16px_rgba(0,0,0,0.4)] transition-transform duration-150 active:scale-90 focus:outline-none"
+                aria-label="Minimize now playing"
+              >
+                <svg
+                  width="20"
+                  height="20"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  className="text-white/90 group-hover/min:text-white transition-transform duration-150 group-active/min:translate-y-0.5"
+                >
+                  <polyline points="6 9 12 15 18 9" />
+                </svg>
+              </button>
+
+              {/* YouTube Music Style [ Song | Video ] Switcher Pill — absolutely centred */}
+              <div className="absolute left-1/2 -translate-x-1/2 flex items-center rounded-full bg-black/55 p-0.5 border border-white/15 shadow-md">
+                {/* Song Mode */}
+                <button
+                  type="button"
+                  onClick={() => handleSetAudioMode("audio")}
+                  className={cn(
+                    "flex h-7 px-3.5 items-center justify-center rounded-full text-xs font-semibold tracking-tight transition-all active:scale-95",
+                    audioMode === "audio"
+                      ? "bg-white/25 text-white shadow-sm"
+                      : "text-white/60 hover:text-white/90",
+                  )}
+                  aria-label="Song mode"
+                  title="Song"
+                >
+                  Song
+                </button>
+
+                {/* Video Mode */}
+                <button
+                  type="button"
+                  onClick={() => handleSetAudioMode("video")}
+                  className={cn(
+                    "flex h-7 px-3.5 items-center justify-center rounded-full text-xs font-semibold tracking-tight transition-all active:scale-95",
+                    audioMode === "video"
+                      ? "bg-white/25 text-white shadow-sm"
+                      : "text-white/60 hover:text-white/90",
+                  )}
+                  aria-label="Video mode"
+                  title="Video"
+                >
+                  Video
+                </button>
+              </div>
+
+              {/* Right Action Icons: Sleep Timer & 3-dots Menu */}
+              <div className="flex items-center gap-1">
+                <SleepTimerButton onClick={() => setIsSleepTimerSheetOpen(true)} />
+                <button
+                  type="button"
+                  onClick={(e) => currentTrack && openTrackMenu(e, currentTrack)}
+                  className="flex size-10 items-center justify-center rounded-full text-white/90 transition-transform active:scale-90 hover:text-white"
+                  aria-label="More options"
+                >
+                  <MoreVerticalIcon size={22} />
+                </button>
+              </div>
+            </header>
+          )}
+
+          {/* ── MAIN PLAYER CONTENT (Collapsed & Half States) ── */}
+          {queueSheetState !== "full" && (
+            <div
+              onTouchStart={handleMainPlayerTouchStart}
+              onTouchEnd={handleMainPlayerTouchEnd}
+              className={cn(
+                "flex flex-1 flex-col overflow-hidden z-10",
+                queueSheetState === "half" ? "pb-[52vh]" : audioMode === "lyrics" ? "pb-2" : "pb-16",
+              )}
+            >
+              {/* ── SONG / VIDEO MODE VIEW ── */}
+              {audioMode !== "lyrics" ? (
+                <div className="flex flex-1 flex-col justify-between overflow-hidden pb-1">
+                  {/* Contained Artwork / Video Stage (YouTube Music Style with Double-Tap 5s Skip) */}
+                  <div className="relative flex flex-1 items-center justify-center px-6 py-2 min-h-0">
+                    <div
+                      onClick={handleArtworkClick}
+                      onTouchStart={handleArtworkTouchStart}
+                      onTouchMove={handleArtworkTouchMove}
+                      onTouchEnd={handleArtworkTouchEnd}
+                      className={cn(
+                        "select-none cursor-pointer bg-black overflow-hidden",
+                        audioMode !== "video" && "transition-all duration-200",
+                        audioMode === "video" && isVideoFullscreen
+                          ? "fixed inset-0 z-50 rounded-none border-none"
+                          : cn(
+                              "relative rounded-2xl shadow-[0_16px_44px_rgba(0,0,0,0.85)] border border-white/10",
+                              audioMode === "video"
+                                ? queueSheetState === "half"
+                                  ? "w-full max-w-[260px] aspect-video"
+                                  : "w-full max-w-[400px] aspect-video max-h-[38vh]"
+                                : queueSheetState === "half"
+                                  ? "size-36 sm:size-44 aspect-square"
+                                  : "w-[84vw] max-w-[340px] max-h-[38vh] aspect-square",
+                            ),
+                      )}
+                    >
+                      {audioMode === "video" ? (
+                        videoStream && videoStream.trackId === currentTrack?.id && !videoError ? (
+                          <div className="relative size-full bg-black">
+                            <div ref={modalVideoHostRef} className="size-full bg-black" />
+                            {!videoFrameReady && (
+                              <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black">
+                                <TrackArtwork
+                                  artworkUrl={currentTrack?.artworkUrl}
+                                  className="size-full object-contain opacity-65 pointer-events-none"
+                                />
+                                <span className="absolute inline-flex items-center gap-2 rounded-full bg-black/70 px-3 py-1 text-xs font-semibold text-white/90 border border-white/10">
+                                  <SpinnerSteps size={14} className="text-primary" />
+                                  Buffering video...
+                                </span>
+                              </div>
+                            )}
+                            {(showVideoControls || showQualityMenu) && (
+                              <div
+                                className={cn(
+                                  "absolute z-20 flex transition-opacity duration-200",
+                                  isVideoFullscreen
+                                    ? "right-5 bottom-24 flex-col items-end gap-2.5"
+                                    : "top-2.5 right-2.5 flex-row items-start gap-1.5",
+                                )}
+                                onClick={(e) => e.stopPropagation()}
+                                onTouchStart={(e) => e.stopPropagation()}
+                                onTouchEnd={(e) => e.stopPropagation()}
+                              >
+                                {videoStream.availableQualities && videoStream.availableQualities.length > 1 && (
+                                  <div className="relative">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setShowVideoControls(true);
+                                        setShowQualityMenu((prev) => !prev);
+                                      }}
+                                      className={cn(
+                                        "rounded-full bg-black/70 font-semibold text-white/95 border border-white/15 backdrop-blur-md active:scale-95 transition-transform",
+                                        isVideoFullscreen ? "px-3 py-1.5 text-xs shadow-lg" : "px-2.5 py-1 text-[11px]",
+                                      )}
+                                    >
+                                      {videoStream.quality ? `${videoStream.quality}p` : "Auto"} ▾
+                                    </button>
+                                    {showQualityMenu && (
+                                      <div
+                                        className={cn(
+                                          "absolute right-0 flex flex-col overflow-hidden rounded-xl bg-black/90 border border-white/15 shadow-xl backdrop-blur-md min-w-[76px]",
+                                          isVideoFullscreen ? "bottom-full mb-2" : "mt-1.5",
+                                        )}
+                                      >
+                                        {videoStream.availableQualities.map((q) => {
+                                          const active = videoStream.quality === q;
+                                          return (
+                                            <button
+                                              key={q}
+                                              type="button"
+                                              onClick={() => {
+                                                setShowQualityMenu(false);
+                                                setShowVideoControls(true);
+                                                if (q !== videoStream.quality) {
+                                                  videoSessionManager.setPreferredQuality(q);
+                                                }
+                                              }}
+                                              className={cn(
+                                                "px-3 py-1.5 text-left text-xs font-semibold transition-colors",
+                                                active
+                                                  ? "bg-primary/25 text-primary"
+                                                  : "text-white/90 hover:bg-white/10",
+                                              )}
+                                            >
+                                              {q}p
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setShowQualityMenu(false);
+                                    setShowVideoControls(true);
+                                    setIsVideoFullscreen((prev) => !prev);
+                                  }}
+                                  className={cn(
+                                    "flex items-center justify-center rounded-full bg-black/70 text-white/95 border border-white/15 backdrop-blur-md active:scale-95 transition-transform",
+                                    isVideoFullscreen ? "size-10 shadow-lg" : "size-7",
+                                  )}
+                                  aria-label={isVideoFullscreen ? "Exit portrait fullscreen" : "Portrait fullscreen"}
+                                  title={isVideoFullscreen ? "Exit fullscreen" : "Portrait fullscreen"}
+                                >
+                                  {isVideoFullscreen ? (
+                                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                                      <polyline points="4 14 10 14 10 20" />
+                                      <polyline points="20 10 14 10 14 4" />
+                                      <line x1="14" y1="10" x2="21" y2="3" />
+                                      <line x1="3" y1="21" x2="10" y2="14" />
+                                    </svg>
+                                  ) : (
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                                      <polyline points="15 3 21 3 21 9" />
+                                      <polyline points="9 21 3 21 3 15" />
+                                      <line x1="21" y1="3" x2="14" y2="10" />
+                                      <line x1="3" y1="21" x2="10" y2="14" />
+                                    </svg>
+                                  )}
+                                </button>
+                              </div>
+                            )}
+                            {isVideoFullscreen && showVideoControls && (
+                              <div
+                                className="absolute inset-x-0 bottom-0 z-20 flex items-center justify-between gap-3 bg-gradient-to-t from-black/85 via-black/45 to-transparent px-6 pb-5 pt-8"
+                                onClick={(e) => e.stopPropagation()}
+                                onTouchStart={(e) => e.stopPropagation()}
+                                onTouchEnd={(e) => e.stopPropagation()}
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <p className="truncate text-sm font-bold text-white">{currentTrack?.title}</p>
+                                  <p className="truncate text-xs text-white/75">{currentTrack?.artist}</p>
+                                </div>
+                                <div className="flex items-center gap-3 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setShowVideoControls(true);
+                                      void playerController.skipToPrevious();
+                                    }}
+                                    className="flex size-10 items-center justify-center rounded-full bg-white/15 text-white active:scale-90 transition-transform"
+                                    aria-label="Previous"
+                                  >
+                                    <SkipPreviousIcon size={20} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setShowVideoControls(true);
+                                      void playerController.togglePlayPause();
+                                    }}
+                                    className="flex size-12 items-center justify-center rounded-full bg-white text-black shadow-lg active:scale-90 transition-transform"
+                                    aria-label={isPlaying ? "Pause" : "Play"}
+                                  >
+                                    {isPlaying ? <PauseActiveIcon size={22} /> : <PlayActiveIcon size={22} />}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setShowVideoControls(true);
+                                      void playerController.skipToNext();
+                                    }}
+                                    className="flex size-10 items-center justify-center rounded-full bg-white/15 text-white active:scale-90 transition-transform"
+                                    aria-label="Next"
+                                  >
+                                    <SkipNextIcon size={20} />
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="relative size-full flex items-center justify-center bg-black">
+                            <TrackArtwork
+                              artworkUrl={currentTrack?.artworkUrl}
+                              className="size-full object-cover opacity-35 blur-sm pointer-events-none"
+                            />
+                            <div className="absolute inset-0 flex flex-col items-center justify-center gap-2.5 p-4 text-center">
+                              {videoLoading ? (
+                                <>
+                                  <SpinnerSteps size={26} className="text-primary" />
+                                  <span className="text-xs font-semibold text-white/90 px-3 py-1 rounded-full bg-black/65 border border-white/10">
+                                    Loading video...
+                                  </span>
+                                </>
+                              ) : (
+                                <>
+                                  <span className="text-xs font-medium text-white/85">
+                                    {videoError || "Video unavailable for this track"}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleSetAudioMode("audio");
+                                    }}
+                                    className="rounded-full bg-white/15 hover:bg-white/25 border border-white/20 px-3.5 py-1.5 text-xs font-semibold text-white active:scale-95 transition-all"
+                                  >
+                                    Switch to Song
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        )
+                      ) : (
+                        <TrackArtwork
+                          artworkUrl={currentTrack?.artworkUrl}
+                          className="size-full object-cover pointer-events-none"
+                        />
+                      )}
+                      {/* Double-tap 5s Skip Visual Feedback Overlay */}
+                      {skipAnimation && (
+                        <div
+                          className={cn(
+                            "absolute inset-y-0 w-1/2 z-30 flex flex-col items-center justify-center pointer-events-none select-none transition-all duration-200",
+                            skipAnimation.side === "left"
+                              ? "left-0 bg-gradient-to-r from-black/80 via-black/45 to-transparent rounded-l-2xl"
+                              : "right-0 bg-gradient-to-l from-black/80 via-black/45 to-transparent rounded-r-2xl",
+                          )}
+                        >
+                          <div className="flex flex-col items-center justify-center gap-1.5 animate-in zoom-in-90 fade-in duration-150">
+                            <div className="flex size-11 items-center justify-center rounded-full bg-white/25 backdrop-blur-md text-white border border-white/30 shadow-lg">
+                              <span className="text-sm font-black tracking-wider">
+                                {skipAnimation.side === "right" ? "+5s" : "-5s"}
+                              </span>
+                            </div>
+                            <span className="text-[10px] font-bold text-white drop-shadow-md tracking-wider uppercase">
+                              {skipAnimation.side === "right" ? "Forward 5s" : "Rewind 5s"}
+                            </span>
+                          </div>
+                        </div>
+                      )}
+                      {isLoading && (
+                        <div className="absolute inset-0 bg-black/45 backdrop-blur-[2px] flex flex-col items-center justify-center gap-2.5 transition-all">
+                          <div className="size-12 rounded-full bg-black/75 border border-white/20 flex items-center justify-center shadow-lg">
+                            <SpinnerSteps size={24} className="text-primary" />
+                          </div>
+                          <span className="text-xs font-semibold text-white/90 px-3 py-1 rounded-full bg-black/60 border border-white/10 backdrop-blur-md">
+                            Buffering stream...
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Metadata & Controls Container (Systematic YT Music Structure) */}
+                  <div className="shrink-0 flex flex-col gap-3 px-6 pb-2">
+                    {/* Song Title & Artist */}
+                    <div className="flex flex-col min-w-0">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <h2 className="truncate text-[22px] leading-tight font-bold tracking-tight text-white drop-shadow-sm">
+                          {currentTrack?.title || "No track playing"}
+                        </h2>
+                        <ChevronRightIcon size={18} className="text-white/60 shrink-0" />
+                      </div>
+                      <div className="mt-1 flex items-center min-w-0">
+                        {currentTrack ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const primaryArtist = currentTrack.artists?.[0] ?? {
+                                id: "",
+                                name: currentTrack.artist || "Unknown Artist",
+                              };
+                              handleArtistClick(primaryArtist);
+                            }}
+                            className="truncate text-sm font-medium text-white/75 hover:text-white active:text-primary transition-colors text-left underline-offset-2 hover:underline focus:outline-none"
+                          >
+                            {currentTrack.artist || "Unknown Artist"}
+                          </button>
+                        ) : (
+                          <p className="truncate text-sm font-normal text-white/70">
+                            Unknown Artist
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* ACTION PILLS ROW (Like/Dislike, Lyrics, Save, Share, Download) */}
+                    {queueSheetState === "collapsed" && (
+                      <div
+                        onTouchStart={(e) => e.stopPropagation()}
+                        onTouchMove={(e) => e.stopPropagation()}
+                        onTouchEnd={(e) => e.stopPropagation()}
+                        className="flex items-center gap-2 overflow-x-auto no-scrollbar py-1 relative z-20"
+                      >
+                        {/* Like / Dislike Combined Pill */}
+                        <div className="flex items-center rounded-full bg-black/40 backdrop-blur-xl hover:bg-black/50 border border-white/15 h-9 px-3.5 gap-2.5 text-xs font-medium text-white shrink-0 shadow-sm">
+                          <button
+                            type="button"
+                            onClick={handleToggleLike}
+                            className={cn(
+                              "flex items-center gap-1.5 transition-colors active:scale-95",
+                              isLiked ? "text-white font-bold" : "text-white/90 hover:text-white",
+                            )}
+                            aria-label="Like"
+                          >
+                            {isLiked ? (
+                              <LikeActiveIcon size={18} className="fill-current text-white" />
+                            ) : (
+                              <LikeIcon size={18} />
+                            )}
+                            <span>{likeCountText}</span>
+                          </button>
+                          <div className="h-3.5 w-px bg-white/20" />
+                          <button
+                            type="button"
+                            onClick={handleToggleDislike}
+                            className={cn(
+                              "transition-colors active:scale-95",
+                              isDisliked ? "text-white font-bold" : "text-white/90 hover:text-white",
+                            )}
+                            aria-label="Dislike"
+                          >
+                            {isDisliked ? (
+                              <DislikeActiveIcon size={18} className="fill-current text-white" />
+                            ) : (
+                              <DislikeIcon size={18} />
+                            )}
+                          </button>
+                        </div>
+
+                        {/* Lyrics Pill */}
+                        <button
+                          type="button"
+                          onClick={() => handleSetAudioMode("lyrics")}
+                          className="flex items-center gap-2 rounded-full h-9 px-4 text-xs font-medium shrink-0 active:scale-95 transition-all bg-black/40 backdrop-blur-xl hover:bg-black/50 border border-white/15 text-white/90 hover:text-white shadow-sm"
+                        >
+                          <QuoteIcon size={16} />
+                          <span>Lyrics</span>
+                        </button>
+
+                        {/* Save to Playlist Pill */}
+                        <button
+                          type="button"
+                          onClick={handleSaveToPlaylist}
+                          className="flex items-center gap-2 rounded-full bg-black/40 backdrop-blur-xl hover:bg-black/50 border border-white/15 h-9 px-4 text-xs font-medium text-white/90 hover:text-white active:scale-95 transition-all shrink-0 shadow-sm"
+                        >
+                          <YTSaveIcon size={18} />
+                          <span>Save</span>
+                        </button>
+
+                        {/* Share Pill */}
+                        <button
+                          type="button"
+                          onClick={handleShare}
+                          className="flex items-center gap-2 rounded-full bg-black/40 backdrop-blur-xl hover:bg-black/50 border border-white/15 h-9 px-4 text-xs font-medium text-white/90 hover:text-white active:scale-95 transition-all shrink-0 shadow-sm"
+                        >
+                          <ShareIcon size={18} />
+                          <span>Share</span>
+                        </button>
+
+                        {/* Download Pill */}
+                        <button
+                          type="button"
+                          onClick={handleToggleDownload}
+                          className={cn(
+                            "flex items-center gap-2 rounded-full bg-black/40 backdrop-blur-xl hover:bg-black/50 border border-white/15 h-9 px-4 text-xs font-medium active:scale-95 transition-all shrink-0 shadow-sm",
+                            downloadStatus === "ready"
+                              ? "text-white font-semibold"
+                              : "text-white/90 hover:text-white",
+                          )}
+                          aria-label="Download"
+                          title={
+                            downloadStatus === "ready"
+                              ? "Downloaded (click to remove)"
+                              : "Download track"
+                          }
+                        >
+                          {downloadStatus === "downloading" ? (
+                            <SpinnerSteps size={16} className="text-white" />
+                          ) : downloadStatus === "ready" ? (
+                            <CheckIcon size={18} className="text-white" />
+                          ) : (
+                            <DownloadIcon size={18} />
+                          )}
+                          <span>{downloadStatus === "ready" ? "Downloaded" : downloadStatus === "downloading" ? "Downloading" : "Download"}</span>
+                        </button>
+                      </div>
+                    )}
+
+                    {/* SEEKBAR PROGRESS */}
+                    <div
+                      onTouchStart={(e) => e.stopPropagation()}
+                      onTouchMove={(e) => e.stopPropagation()}
+                      onTouchEnd={(e) => e.stopPropagation()}
+                      className="w-full mt-3 relative z-20"
+                    >
+                      <SeekBar layout="stacked" />
+                    </div>
+
+                    {/* MAIN TRANSPORT CONTROLS */}
+                    <div
+                      onTouchStart={(e) => e.stopPropagation()}
+                      onTouchMove={(e) => e.stopPropagation()}
+                      onTouchEnd={(e) => e.stopPropagation()}
+                      className="flex items-center justify-between w-full px-2 mt-2 mb-1 relative z-20"
+                    >
+                      {/* Shuffle */}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          playerController.toggleShuffle();
+                        }}
+                        onTouchStart={(e) => e.stopPropagation()}
+                        onTouchEnd={(e) => e.stopPropagation()}
+                        className={cn(
+                          "flex size-11 items-center justify-center transition-all active:scale-85 duration-100 ease-out",
+                          isShuffle ? "text-white" : "text-white/70 hover:text-white",
+                        )}
+                        aria-label="Shuffle"
+                      >
+                        {isShuffle ? <ShuffleActiveIcon size={24} /> : <ShuffleIcon size={24} />}
+                      </button>
+
+                      {/* Skip Previous */}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void playerController.skipToPrevious();
+                        }}
+                        onTouchStart={(e) => e.stopPropagation()}
+                        onTouchEnd={(e) => e.stopPropagation()}
+                        className="flex size-12 items-center justify-center text-white transition-all active:scale-85 duration-100 ease-out hover:opacity-80"
+                        aria-label="Previous track"
+                      >
+                        <SkipPreviousIcon size={32} />
+                      </button>
+
+                      {/* Big White Circular Play/Pause */}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void playerController.togglePlayPause();
+                        }}
+                        onTouchStart={(e) => e.stopPropagation()}
+                        onTouchEnd={(e) => e.stopPropagation()}
+                        className="flex size-16 items-center justify-center rounded-full bg-white text-black shadow-2xl active:scale-90 duration-100 ease-out transition-transform"
+                        aria-label={isPlaying ? "Pause" : "Play"}
+                      >
+                        {isLoading ? (
+                          <SpinnerSteps size={32} className="text-black" />
+                        ) : isPlaying ? (
+                          <PauseActiveIcon size={32} />
+                        ) : (
+                          <PlayActiveIcon size={32} className="translate-x-0.5" />
+                        )}
+                      </button>
+
+                      {/* Skip Next */}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void playerController.skipToNext();
+                        }}
+                        onTouchStart={(e) => e.stopPropagation()}
+                        onTouchEnd={(e) => e.stopPropagation()}
+                        className="flex size-12 items-center justify-center text-white transition-all active:scale-85 duration-100 ease-out hover:opacity-80"
+                        aria-label="Next track"
+                      >
+                        <SkipNextIcon size={32} />
+                      </button>
+
+                      {/* Repeat */}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          playerController.cyclePlaybackOrderMode();
+                        }}
+                        onTouchStart={(e) => e.stopPropagation()}
+                        onTouchEnd={(e) => e.stopPropagation()}
+                        className={cn(
+                          "flex size-11 items-center justify-center transition-all active:scale-85 duration-100 ease-out",
+                          isRepeatAll || isRepeatOne
+                            ? "text-white"
+                            : "text-white/70 hover:text-white",
+                        )}
+                        aria-label="Repeat mode"
+                      >
+                        {isRepeatOne ? (
+                          <RepeatOneActiveIcon size={24} />
+                        ) : isRepeatAll ? (
+                          <RepeatActiveIcon size={24} />
+                        ) : (
+                          <RepeatIcon size={24} />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+              /* ── LIVE SYNCED LYRICS VIEW ── */
+              <div className="relative flex flex-1 flex-col justify-between overflow-hidden px-5 pt-2">
+                <div className="relative min-h-0 flex-1">
+                  <div
+                    ref={lyricsContainerRef}
+                    onWheel={handleLyricsUserScroll}
+                    onTouchStart={(e) => {
+                      e.stopPropagation();
+                      handleLyricsUserScroll();
+                    }}
+                    onTouchMove={(e) => e.stopPropagation()}
+                    onTouchEnd={(e) => e.stopPropagation()}
+                    className="relative h-full overflow-y-auto overscroll-contain py-[32vh] pl-4 pr-1 touch-pan-y no-scrollbar"
+                  >
+                    {lyricsLoading ? (
+                      <div className="flex flex-col items-center justify-center h-full gap-3 text-white/60">
+                        <SpinnerSteps size={32} className="text-primary" />
+                        <span className="text-sm font-medium">Loading lyrics...</span>
+                      </div>
+                    ) : !lyrics || lyrics.lines.length === 0 ? (
+                      <div className="flex flex-col items-center justify-center h-full gap-3 text-center text-white/50 px-4">
+                        <p className="text-base font-semibold text-white/80">
+                          No lyrics available for this song
+                        </p>
+                        <p className="text-xs text-white/50">
+                          Enjoy the music or try switching lyrics source in Settings.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setLyricsReloadToken((t) => t + 1)}
+                          className="mt-1 flex items-center gap-1.5 rounded-full bg-white/10 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-white/20 active:scale-95 transition-all"
+                        >
+                          <RefreshIcon size={13} />
+                          Retry
+                        </button>
+                      </div>
+                    ) : (
+                      <div
+                        className="flex flex-col pb-24"
+                        style={{
+                          fontSize: `calc(clamp(1.125rem, 4.3vw, 1.45rem) * ${lyricsFontScale})`,
+                          gap: `calc(1.05rem * ${lyricsFontScale})`,
+                          ["--lyric-sweep-fg" as string]: "#ffffff",
+                        }}
+                      >
+                        {lyrics.lines.map((line, index) => {
+                          const synced = isSyncedLyrics(lyrics);
+                          const isActive = synced && index === lyricsActiveIndex;
+                          const distance = synced && lyricsActiveIndex >= 0
+                            ? Math.abs(index - lyricsActiveIndex)
+                            : 0;
+                          const lineOpacity = !synced
+                            ? 0.9
+                            : distance === 0
+                              ? 1
+                              : distance === 1
+                                ? 0.56
+                                : distance === 2
+                                  ? 0.36
+                                  : 0.22;
+                          const isArabic = /[\u0600-\u06FF]/.test(line.text);
+                          const isBlank = line.text.trim().length === 0;
+                          const isSeekable = typeof line.startTimeSec === "number" && !isBlank;
+                          const translatedText = lyricsTranslations?.[index] || undefined;
+
+                          if (isBlank && synced) {
+                            return (
+                              <div
+                                key={index}
+                                ref={(el) => {
+                                  lyricsLineRefs.current[index] = el;
+                                }}
+                                aria-hidden="true"
+                                className="flex items-center gap-1.5 py-1 transition-opacity duration-300"
+                                style={{ opacity: lineOpacity }}
+                              >
+                                {[0, 1, 2].map((dot) => (
+                                  <span
+                                    key={dot}
+                                    className={cn(
+                                      "size-2 rounded-full bg-white/75",
+                                      isActive && !reduceMotion && "animate-pulse",
+                                    )}
+                                    style={isActive ? { animationDelay: `${dot * 180}ms` } : undefined}
+                                  />
+                                ))}
+                              </div>
+                            );
+                          }
+
+                          return (
+                            <div
+                              key={index}
+                              ref={(el) => {
+                                lyricsLineRefs.current[index] = el;
+                              }}
+                              dir={isArabic ? "rtl" : "ltr"}
+                              onClick={() => {
+                                if (isSeekable && typeof line.startTimeSec === "number") {
+                                  resumeLyricsFollow();
+                                  void playerController.seekTo(
+                                    Math.max(0, line.startTimeSec - lyricsOffset),
+                                  );
+                                }
+                              }}
+                              style={{ opacity: lineOpacity }}
+                              className={cn(
+                                "relative transition-[opacity,transform,color] duration-300 ease-out select-text text-start leading-[1.25] tracking-[-0.02em] text-white",
+                                isSeekable ? "cursor-pointer" : "cursor-default",
+                                isActive
+                                  ? "font-bold scale-[1.03] origin-left"
+                                  : "font-semibold",
+                              )}
+                            >
+                              {synced && (
+                                <span
+                                  aria-hidden="true"
+                                  className={cn(
+                                    "absolute top-[0.26em] h-[0.74em] w-[3px] rounded-full bg-primary transition-opacity duration-300",
+                                    isArabic ? "-right-3.5" : "-left-3.5",
+                                    isActive ? "opacity-100" : "opacity-0",
+                                  )}
+                                />
+                              )}
+                              {isActive && line.words && line.words.length > 0 ? (
+                                <span>
+                                  {line.words.map((word, wIdx) => (
+                                    <span
+                                      key={wIdx}
+                                      className={cn(
+                                        "transition-colors duration-150",
+                                        wIdx <= lyricsActiveWordIndex
+                                          ? "text-white drop-shadow-[0_0_10px_rgba(255,255,255,0.28)]"
+                                          : "text-white/40",
+                                      )}
+                                    >
+                                      {word.text}
+                                    </span>
+                                  ))}
+                                </span>
+                              ) : (
+                                <span
+                                  dir={isArabic ? "rtl" : "ltr"}
+                                  className={isActive && !reduceMotion ? "lyric-sweep" : undefined}
+                                >
+                                  {line.text}
+                                </span>
+                              )}
+                              {translatedText && (
+                                <span
+                                  className={cn(
+                                    "mt-1 block text-[0.64em] font-medium leading-snug",
+                                    isActive ? "text-white/80" : "text-white/50",
+                                  )}
+                                >
+                                  {translatedText}
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {isLyricsFollowPaused && isSyncedLyrics(lyrics) && lyricsActiveIndex >= 0 && (
+                    <button
+                      type="button"
+                      onClick={resumeLyricsFollow}
+                      className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 rounded-full bg-white/15 backdrop-blur-md border border-white/20 px-3.5 py-1.5 text-xs font-semibold text-white shadow-lg active:scale-95 transition-all"
+                    >
+                      <RefreshIcon size={13} />
+                      Back to current line
+                    </button>
+                  )}
+                </div>
+
+                {/* Compact Lyrics Toolbar (Source, Size, Translation, Sync Offset) */}
+                {lyrics && lyrics.lines.length > 0 && (
+                  <div className="relative flex flex-wrap items-center justify-between gap-1.5 py-1.5 border-t border-white/10 text-[11px] text-white/75">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => setLyricsReloadToken((t) => t + 1)}
+                        className="flex items-center gap-1 rounded-full bg-white/[0.08] px-2 py-1 text-[10px] font-semibold text-white/80 hover:bg-white/15 active:scale-95 transition-all"
+                        title="Reload lyrics"
+                      >
+                        <RefreshIcon size={11} />
+                        <span className="truncate max-w-[105px]">
+                          {isSyncedLyrics(lyrics) ? "Synced" : "Plain"} • {lyrics.sourceLabel ?? "Lyrics"}
+                        </span>
+                      </button>
+
+                      <div className="relative">
+                        <button
+                          type="button"
+                          onClick={() => setShowTranslatePicker((prev) => !prev)}
+                          className={cn(
+                            "flex items-center gap-1 rounded-full px-2 py-1 text-[10px] font-semibold border transition-all",
+                            translationLang !== TRANSLATION_OFF
+                              ? "bg-primary/25 text-primary border-primary/40"
+                              : "bg-white/[0.08] text-white/75 border-transparent hover:bg-white/15",
+                          )}
+                        >
+                          <span className="truncate max-w-[78px]">
+                            {translationLang === TRANSLATION_OFF
+                              ? "Translate"
+                              : getLanguageLabel(translationLang).split(" ")[0]}
+                          </span>
+                        </button>
+                        {showTranslatePicker && (
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="absolute bottom-8 left-0 z-50 w-52 max-h-56 overflow-y-auto rounded-2xl bg-[#1c1c1e] border border-white/15 p-1.5 shadow-2xl"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setLyricsTranslationLang(TRANSLATION_OFF);
+                                setShowTranslatePicker(false);
+                              }}
+                              className={cn(
+                                "w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors",
+                                translationLang === TRANSLATION_OFF
+                                  ? "bg-primary text-primary-foreground font-bold"
+                                  : "text-white/90 hover:bg-white/10",
+                              )}
+                            >
+                              Off (Original)
+                            </button>
+                            {TRANSLATION_LANGUAGES.map((code) => (
+                              <button
+                                key={code}
+                                type="button"
+                                onClick={() => {
+                                  setLyricsTranslationLang(code);
+                                  setShowTranslatePicker(false);
+                                }}
+                                className={cn(
+                                  "w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors",
+                                  translationLang === code
+                                    ? "bg-primary text-primary-foreground font-bold"
+                                    : "text-white/90 hover:bg-white/10",
+                                )}
+                              >
+                                {getLanguageLabel(code)}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      {/* Font Size Scale Stepper */}
+                      <div className="flex items-center rounded-full bg-white/[0.08] px-1 py-0.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const idx = LYRICS_FONT_SCALES.findIndex((s) => s.value === lyricsFontScale);
+                            const cur = idx >= 0 ? idx : 2;
+                            setLyricsFontScale(LYRICS_FONT_SCALES[Math.max(0, cur - 1)].value);
+                          }}
+                          className="px-1.5 py-0.5 text-[10px] font-bold text-white/80 hover:text-white active:scale-90"
+                          aria-label="Decrease lyrics size"
+                        >
+                          A-
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const idx = LYRICS_FONT_SCALES.findIndex((s) => s.value === lyricsFontScale);
+                            const cur = idx >= 0 ? idx : 2;
+                            setLyricsFontScale(
+                              LYRICS_FONT_SCALES[Math.min(LYRICS_FONT_SCALES.length - 1, cur + 1)].value,
+                            );
+                          }}
+                          className="px-1.5 py-0.5 text-[10px] font-bold text-white/80 hover:text-white active:scale-90"
+                          aria-label="Increase lyrics size"
+                        >
+                          A+
+                        </button>
+                      </div>
+
+                      {/* Sync Offset Nudge */}
+                      {isSyncedLyrics(lyrics) && currentTrack && (
+                        <div className="flex items-center rounded-full bg-white/[0.08] px-1 py-0.5 tabular-nums">
+                          <button
+                            type="button"
+                            onClick={() => setLyricsOffset(currentTrack.id, lyricsOffset - OFFSET_STEP_SEC)}
+                            className="px-1.5 py-0.5 text-[11px] font-bold text-white/80 hover:text-white active:scale-90"
+                            aria-label="Delay lyrics"
+                          >
+                            −
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setLyricsOffset(currentTrack.id, 0)}
+                            disabled={lyricsOffset === 0}
+                            className="px-1 text-[10px] font-semibold text-white/80 disabled:opacity-60"
+                            title="Reset sync offset"
+                          >
+                            {lyricsOffset === 0
+                              ? "Sync"
+                              : `${lyricsOffset > 0 ? "+" : "−"}${Math.abs(lyricsOffset).toFixed(2).replace(/\.?0+$/, "")}s`}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setLyricsOffset(currentTrack.id, lyricsOffset + OFFSET_STEP_SEC)}
+                            className="px-1.5 py-0.5 text-[11px] font-bold text-white/80 hover:text-white active:scale-90"
+                            aria-label="Advance lyrics"
+                          >
+                            +
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Compact Seekbar & Controls under Lyrics */}
+                <div
+                  className="flex flex-col gap-2 pt-2 border-t border-white/10 bg-[#080808] -mx-6 px-6 pb-2"
+                >
+                  <div className="w-full">
+                    <SeekBar layout="stacked" />
+                  </div>
+                  <div className="flex items-center justify-between pb-1">
+                    <button
+                      type="button"
+                      onClick={() => void playerController.skipToPrevious()}
+                      className="flex size-10 items-center justify-center text-white transition-transform active:scale-90"
+                      aria-label="Previous track"
+                    >
+                      <SkipPreviousIcon size={26} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void playerController.togglePlayPause()}
+                      className="flex size-13 items-center justify-center rounded-full bg-white text-black shadow-xl transition-transform active:scale-90"
+                      aria-label={isPlaying ? "Pause" : "Play"}
+                    >
+                      {isPlaying ? (
+                        <PauseActiveIcon size={26} />
+                      ) : (
+                        <PlayActiveIcon size={26} className="translate-x-0.5" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void playerController.skipToNext()}
+                      className="flex size-10 items-center justify-center text-white transition-transform active:scale-90"
+                      aria-label="Next track"
+                    >
+                      <SkipNextIcon size={26} />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ── UP NEXT QUEUE BOTTOM SHEET (Only in Audio Mode) ── */}
+        {audioMode === "audio" && (
+          <div
+            ref={sheetRef}
+            style={{
+              transform: getSheetTransform(queueSheetState),
+            }}
+            className={cn(
+              "fixed inset-x-0 bottom-0 top-0 z-40 flex flex-col transform-gpu transition-transform duration-300 ease-[cubic-bezier(0.25,1,0.5,1)] will-change-transform",
+              queueSheetState === "full"
+                ? "bg-[#0a0a0a]/95 backdrop-blur-2xl text-foreground pointer-events-auto"
+                : queueSheetState === "half"
+                ? "bg-[#121215]/85 backdrop-blur-2xl rounded-t-3xl border-t border-white/20 shadow-[0_-16px_48px_rgba(0,0,0,0.9),inset_0_1px_0_0_rgba(255,255,255,0.2)] pointer-events-auto"
+                : "bg-[#121215]/80 backdrop-blur-xl border-t border-white/15 shadow-[0_-8px_24px_rgba(0,0,0,0.6)] pointer-events-none",
+            )}
+          >
+            {/* DRAG HANDLE & HEADER BAR */}
+            <div
+              onTouchStart={handleSheetTouchStart}
+              onTouchMove={handleSheetTouchMove}
+              onTouchEnd={handleSheetTouchEnd}
+              onTouchCancel={handleSheetTouchEnd}
+              onClick={() => {
+                if (queueSheetState === "collapsed") {
+                  setQueueSheetState("half");
+                }
+              }}
+              className="flex shrink-0 flex-col pt-2 pb-2 px-4 cursor-pointer select-none pointer-events-auto"
+            >
+              {/* STAGE 2: STICKY MINI PLAYER BAR */}
+              {queueSheetState === "full" && (
+                <div className="flex items-center justify-between pb-3 pt-1 border-b border-white/10">
+                  <div
+                    onClick={() => setQueueSheetState("half")}
+                    className="flex items-center gap-3 min-w-0 flex-1 cursor-pointer"
+                  >
+                    <div className="size-11 shrink-0 overflow-hidden rounded-lg shadow border border-white/10">
+                      <TrackArtwork
+                        artworkUrl={currentTrack?.artworkUrl}
+                        size={44}
+                        className="size-full object-cover"
+                      />
+                    </div>
+                    <div className="flex min-w-0 flex-1 flex-col">
+                      <span className="truncate text-sm font-bold text-white">
+                        {currentTrack?.title || "No track playing"}
+                      </span>
+                      <span className="truncate text-xs font-medium text-white/60">
+                        {currentTrack?.artist || "Unknown Artist"}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void playerController.togglePlayPause()}
+                      className="flex size-9 items-center justify-center text-white hover:opacity-80 active:scale-90"
+                      aria-label={isPlaying ? "Pause" : "Play"}
+                    >
+                      {isPlaying ? <PauseActiveIcon size={22} /> : <PlayActiveIcon size={22} />}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Horizontal Pill Drag Handle */}
+              <div className="mx-auto h-1 w-10 rounded-full bg-white/35 my-1.5" />
+
+              {/* "Playing from [Source]" Peek / Header */}
+              {queueSheetState === "collapsed" ? (
+                <div className="text-center pb-1">
+                  <span className="truncate text-xs font-semibold text-white/80">
+                    Playing from <span className="text-white">{playingFromTitle}</span>
+                  </span>
+                </div>
+              ) : (
+                <div className="flex items-center justify-between pt-1 pb-1.5 border-b border-white/10 mb-2">
+                  <div className="flex flex-col min-w-0 pr-2">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-extrabold text-white tracking-tight">
+                        Up Next
+                      </span>
+                      {upcomingTracks.length > 0 && (
+                        <span className="rounded-full bg-white/15 px-2 py-0.5 text-[10px] font-bold text-white/80">
+                          {upcomingTracks.length}
+                        </span>
+                      )}
+                    </div>
+                    <span className="truncate text-xs font-medium text-white/50 leading-tight mt-0.5">
+                      Playing from <span className="text-white/80">{playingFromTitle}</span>
+                    </span>
+                  </div>
+
+                  {/* Actions: Save Queue & Collapse button */}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleSaveQueueAsPlaylist}
+                      disabled={saveStatus !== "idle"}
+                      className="flex items-center gap-1.5 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 px-3 py-1.5 text-xs font-semibold text-white transition-all active:scale-95 disabled:opacity-50"
+                    >
+                      <BookmarkIcon size={13} />
+                      <span>
+                        {saveStatus === "saving"
+                          ? "Saving..."
+                          : saveStatus === "saved"
+                          ? "Saved!"
+                          : "Save"}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setQueueSheetState("collapsed")}
+                      className="flex size-7 items-center justify-center rounded-full bg-white/10 hover:bg-white/20 text-white/80 transition-all active:scale-90"
+                      aria-label="Collapse queue"
+                    >
+                      <ChevronDownIcon size={16} />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* UP NEXT TRACK LIST */}
+            {queueSheetState !== "collapsed" && (
+              <div
+                ref={queueScrollContainerRef}
+                onTouchStart={handleQueueListTouchStart}
+                onTouchEnd={handleQueueListTouchEnd}
+                className="flex-1 overflow-y-auto overscroll-contain px-3 pb-20 touch-pan-y"
+              >
+                {upcomingTracks.length === 0 ? (
+                  isLoading || queue.length <= 1 ? (
+                    <div className="flex flex-col py-2">
+                      <div className="flex items-center gap-2 px-2 pb-2 text-xs font-semibold text-white/50">
+                        <SpinnerSteps size={14} className="text-primary" />
+                        <span>Loading upcoming tracks...</span>
+                      </div>
+                      {[0, 1, 2, 3, 4].map((i) => (
+                        <ShimmerQueueRow key={i} index={i} />
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="flex flex-col items-center justify-center py-12 text-center text-white/50 text-xs">
+                      <p>No upcoming tracks in queue.</p>
+                    </div>
+                  )
+                ) : (
+                  upcomingTracks.map(({ track, absoluteIndex }) => (
+                    <SwipeableQueueRow
+                      key={`${track.id}-${absoluteIndex}`}
+                      track={track}
+                      absoluteIndex={absoluteIndex}
+                      isDragged={draggedIndex === absoluteIndex}
+                      onPlay={handlePlayQueueTrack}
+                      onInstantPlay={handleInstantPlayTrack}
+                      onRemove={handleRemoveTrack}
+                      onDragStart={handleRowDragStart}
+                      onDragMove={handleRowDragMove}
+                      onDragEnd={handleRowDragEnd}
+                    />
+                  ))
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Feedback toast */}
+        {toastMessage && (
+          <div className="fixed top-14 sm:top-8 left-1/2 -translate-x-1/2 z-[250] flex items-center gap-2.5 rounded-full bg-neutral-900/95 dark:bg-zinc-950/95 px-4 py-2 text-sm font-medium text-white shadow-[0_16px_40px_rgba(0,0,0,0.7)] border border-white/15 backdrop-blur-2xl pointer-events-none select-none whitespace-nowrap animate-in fade-in slide-in-from-top-4 duration-200">
+            <div className="flex size-6 shrink-0 items-center justify-center rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
+              <CheckIcon size={14} aria-hidden="true" />
+            </div>
+            <span className="text-xs sm:text-sm font-semibold tracking-wide text-white">{toastMessage}</span>
+          </div>
+        )}
+
+        {/* Sleep Timer Bottom Sheet Modal */}
+        <SleepTimerSheet
+          isOpen={isSleepTimerSheetOpen}
+          onClose={() => setIsSleepTimerSheetOpen(false)}
+          onTimerSet={handleTimerSet}
+        />
+      </motion.div>
+    )}
+  </AnimatePresence>
+);
+}
