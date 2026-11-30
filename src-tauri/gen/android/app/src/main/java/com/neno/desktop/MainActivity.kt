@@ -67,12 +67,12 @@ class MainActivity : TauriActivity() {
     private val backgroundKeepaliveHandler = Handler(Looper.getMainLooper())
     private val backgroundKeepaliveRunnable = object : Runnable {
         override fun run() {
-            if (!isMediaActive && !MediaPlaybackService.isPlaybackActive) {
+            if (isActivityResumed || (!isMediaActive && !MediaPlaybackService.isPlaybackActive)) {
                 stopBackgroundKeepalive()
                 return
             }
             pumpBackgroundWebView()
-            backgroundKeepaliveHandler.postDelayed(this, 2500)
+            backgroundKeepaliveHandler.postDelayed(this, 3500L)
         }
     }
 

@@ -914,9 +914,16 @@ export function HomePage({
     TOP_SUGGESTIONS_COUNT,
     TOP_SUGGESTIONS_COUNT + MORE_SUGGESTIONS_COUNT,
   );
-  const surpriseSuggestions = suggestions.slice(TOP_SUGGESTIONS_COUNT);
+  const surpriseSuggestions = useMemo(() => {
+    const tail = suggestions.slice(TOP_SUGGESTIONS_COUNT);
+    if (tail.length > 0) return tail;
+    return suggestions.length > 0 ? suggestions : dailyDiscoverTracks;
+  }, [suggestions, dailyDiscoverTracks]);
   const playTrack = useCallback((track: Track, _queue?: readonly Track[]) => {
-    void playerController.playTrackById(track.id);
+    return playerController.playTrackById(track.id);
+  }, [playerController]);
+  const warmSurpriseTrack = useCallback((track: Track) => {
+    playerController.warmTrack(track, { force: true });
   }, [playerController]);
 
   const dailyDiscoverSection = (
@@ -1139,7 +1146,7 @@ export function HomePage({
             <SurpriseMeCard
               tracks={surpriseSuggestions}
               onPlayTrack={playTrack}
-              onWarmTrack={(track) => playerController.warmTrack(track)}
+              onWarmTrack={warmSurpriseTrack}
             />
             {(topSuggestions.length > 0 ? topSuggestions : (!isLoadingSuggestions && !isWaitingForLibrary ? dailyDiscoverTracks : EMPTY_TRACKS)).map((track) => (
               <DailyDiscoverCard

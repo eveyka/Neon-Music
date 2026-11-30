@@ -235,8 +235,10 @@ class ActivePlayerController implements PlayerControllerActions {
     tabManager.getActivePlayer().setStopAfterQueueIndex(index);
   generateQueueAfter = (index: number) =>
     tabManager.getActivePlayer().generateQueueAfter(index);
-  warmTrack = (track: Parameters<PlayerController["warmTrack"]>[0]) =>
-    tabManager.getActivePlayer().warmTrack(track);
+  warmTrack = (
+    track: Parameters<PlayerController["warmTrack"]>[0],
+    options?: Parameters<PlayerController["warmTrack"]>[1],
+  ) => tabManager.getActivePlayer().warmTrack(track, options);
 }
 
 export const playerController: PlayerControllerActions = new ActivePlayerController();

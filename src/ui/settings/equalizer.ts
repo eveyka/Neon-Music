@@ -47,6 +47,10 @@ export const EQUALIZER_FLAT: EqualizerSettings = {
 export const EQUALIZER_PRESETS: ReadonlyArray<{ name: string; settings: EqualizerSettings }> = [
   { name: "Flat", settings: EQUALIZER_FLAT },
   {
+    name: "Studio",
+    settings: { preampDb: -2.5, bandsDb: [3, 2, 1, 0, -0.5, 0, 1, 2, 2.5, 2] },
+  },
+  {
     name: "Bass",
     settings: { preampDb: -4, bandsDb: [6, 5, 4, 2, 0, 0, 0, 0, 0, 0] },
   },

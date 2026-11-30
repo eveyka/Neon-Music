@@ -6031,26 +6031,35 @@ export class YouTubeMusicDataSource extends DataSource {
           const info = await yt.getBasicInfo(track.id, poToken ? { po_token: poToken } : undefined);
 
           const audioFormats = (info.streaming_data?.adaptive_formats ?? []).filter(
-            (candidate: any) => typeof candidate.mime_type === "string"
-              && candidate.mime_type.startsWith("audio/"),
+            (candidate: any) => {
+              if (typeof candidate.mime_type !== "string" || !candidate.mime_type.startsWith("audio/")) {
+                return false;
+              }
+              const lowerMime = candidate.mime_type.toLowerCase();
+              // Skip surround formats (Dolby AC-3 / E-AC-3) unsupported by software decoders.
+              return !lowerMime.includes("ec-3") && !lowerMime.includes("ac-3");
+            },
           );
-          const mp4Formats = audioFormats.filter(
-            (candidate: any) => candidate.mime_type.includes("audio/mp4"),
-          );
+          const mp4Formats = audioFormats.filter((candidate: any) => {
+            const lowerMime = candidate.mime_type.toLowerCase();
+            return lowerMime.includes("audio/mp4") && (!isAndroid || !lowerMime.includes("opus"));
+          });
           const webmFormats = audioFormats.filter(
-            (candidate: any) => candidate.mime_type.includes("audio/webm"),
+            (candidate: any) => candidate.mime_type.toLowerCase().includes("audio/webm"),
           );
-          // For Rust native playback, Opus in WebM streams progressively from chunk 0 via opus_source
-          // on desktop. On Android, rodio/symphonia natively decodes AAC-in-MP4 (symphonia has no Opus codec
-          // and libopus is desktop-only). Native HTMLAudio on Android also prefers hardware-accelerated MP4/AAC.
+          // On desktop Rust, pick the highest quality across both Opus (WebM) and high-bitrate AAC (MP4,
+          // e.g. 256 kbps itag 141) rather than discarding 256 kbps AAC for 130-160 kbps Opus.
+          // On Android (rodio/symphonia AAC-in-MP4 & MediaCodec), select the highest-bitrate AAC-in-MP4.
           const isRust = usesRustAudioEngine();
-          const preferWebm = isRust && !isAndroid;
-          const candidates = preferWebm
-            ? (webmFormats.length > 0 ? webmFormats : audioFormats)
-            : (mp4Formats.length > 0 ? mp4Formats : (webmFormats.length > 0 ? webmFormats : audioFormats));
-          const format = selectFormatForQuality(candidates as Array<{ bitrate?: number }>, quality) as
-            | (typeof candidates)[number]
-            | undefined;
+          const desktopPool = [...webmFormats, ...mp4Formats];
+          const candidates =
+            isRust && !isAndroid
+              ? (desktopPool.length > 0 ? desktopPool : audioFormats)
+              : (mp4Formats.length > 0 ? mp4Formats : (webmFormats.length > 0 ? webmFormats : audioFormats));
+          const format = selectFormatForQuality(
+            candidates as Array<{ bitrate?: number; audio_sample_rate?: number | string; mime_type?: string }>,
+            quality,
+          ) as (typeof candidates)[number] | undefined;
           if (!format) {
             const offered = (info.streaming_data?.adaptive_formats ?? [])
               .map((candidate: any) => candidate.mime_type)
@@ -6570,13 +6579,21 @@ export class YouTubeMusicDataSource extends DataSource {
         }
         if (!format) continue;
 
-        // Also resolve the matching AAC audio track for this videoId so MSE can play
-        // the video's own lip-synced audio across all qualities (360p/480p/720p/1080p).
-        const videoAudioFormats = adaptive.filter(
-          (f) => typeof f.mime_type === "string" && f.mime_type.startsWith("audio/mp4"),
-        );
+        // Also resolve the matching highest-quality AAC audio track for this videoId so MSE
+        // plays crisp lip-synced audio across all qualities (360p/480p/720p/1080p).
+        const videoAudioFormats = adaptive.filter((f) => {
+          if (typeof f.mime_type !== "string" || !f.mime_type.startsWith("audio/mp4")) return false;
+          const lower = f.mime_type.toLowerCase();
+          return !lower.includes("ec-3") && !lower.includes("ac-3");
+        });
         const videoAudioFormat =
-          videoAudioFormats.sort((a, b) => (b.bitrate ?? 0) - (a.bitrate ?? 0))[0];
+          videoAudioFormats.sort((a, b) => {
+            const bitrateDiff = (b.bitrate ?? 0) - (a.bitrate ?? 0);
+            if (bitrateDiff !== 0) return bitrateDiff;
+            const rateA = Number((a as { audio_sample_rate?: number | string }).audio_sample_rate) || 0;
+            const rateB = Number((b as { audio_sample_rate?: number | string }).audio_sample_rate) || 0;
+            return rateB - rateA;
+          })[0];
 
         const { decipheredUrl, decipheredAudioUrl } = await this.withDownloadLock(async () => {
           try {

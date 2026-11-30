@@ -453,10 +453,13 @@ class MediaPlaybackService : Service() {
                 serviceKeepaliveActive = false
                 return
             }
-            try {
-                MainActivity.instance?.pumpBackgroundWebView()
-            } catch (_: Throwable) {}
-            serviceKeepaliveHandler.postDelayed(this, 1500L)
+            val act = MainActivity.instance
+            if (act != null && !act.isAppInteractiveAndForeground()) {
+                try {
+                    act.pumpBackgroundWebView()
+                } catch (_: Throwable) {}
+            }
+            serviceKeepaliveHandler.postDelayed(this, 4000L)
         }
     }
 

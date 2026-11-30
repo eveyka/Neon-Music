@@ -92,20 +92,37 @@ export function useDownloadQuality(): AudioQuality {
  * audible downgrade from a rounding difference. Nearest also removes the need for a separate
  * fallback when nothing sits below the target, since the cheapest option is then the closest.
  */
-export function selectFormatForQuality<T extends { bitrate?: number | null }>(
+export function selectFormatForQuality<
+  T extends { bitrate?: number | null; audio_sample_rate?: number | string | null; mime_type?: string | null },
+>(
   formats: T[],
   quality: AudioQuality,
 ): T | undefined {
   if (formats.length === 0) return undefined;
 
-  const ranked = [...formats].sort((left, right) => (right.bitrate ?? 0) - (left.bitrate ?? 0));
+  const sampleRateOf = (f: T): number => {
+    const n = Number(f.audio_sample_rate);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
+  const codecBonus = (f: T): number => {
+    const mime = (f.mime_type ?? "").toLowerCase();
+    return mime.includes("opus") ? 1 : 0;
+  };
+
+  const ranked = [...formats].sort((left, right) => {
+    const bitrateDiff = (right.bitrate ?? 0) - (left.bitrate ?? 0);
+    if (bitrateDiff !== 0) return bitrateDiff;
+    const rateDiff = sampleRateOf(right) - sampleRateOf(left);
+    if (rateDiff !== 0) return rateDiff;
+    return codecBonus(right) - codecBonus(left);
+  });
   if (quality === "high") return ranked[0];
 
   const targetBps = QUALITY_TARGET_KBPS[quality] * 1000;
   return ranked.reduce((best, format) => {
     const distance = Math.abs((format.bitrate ?? 0) - targetBps);
     const bestDistance = Math.abs((best.bitrate ?? 0) - targetBps);
-    // Ties keep the earlier (higher-bitrate) entry, since ranked is sorted descending.
+    // Ties keep the earlier (higher-bitrate / higher-sample-rate) entry, since ranked is sorted descending.
     return distance < bestDistance ? format : best;
   }, ranked[0]);
 }

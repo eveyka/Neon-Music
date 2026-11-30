@@ -256,6 +256,7 @@ export class PlayerController {
   /** Audio resolved on hover/intent so desktop/mobile hover pre-warming never clobbers queue pre-warming. */
   private hoverWarmedStream: { trackId: string; data: StreamData } | null = null;
   private warmingHoverTrackId: string | null = null;
+  private warmedTrackMetadata = new Map<string, Track>();
   private warmFailedTracks = new Map<string, number>();
   private crossfadeSec = 0;
   private gaplessEnabled = true;
@@ -516,9 +517,21 @@ export class PlayerController {
     }
     this.loadedTrackId = null;
     this.backgroundVideoAudioTrackId = null;
+    this.externalClock = null;
     this.pendingSeekTime = null;
     this.lastValidPlaybackPositionSec = 0;
     try {
+      if (this.needsAudioRouteRefresh && usesRustAudioEngine() && !isPreloaded) {
+        this.needsAudioRouteRefresh = false;
+        try {
+          await setOutputDevice(null);
+        } catch (err) {
+          logInternalWarn("PlayerController.playTrackById setOutputDevice refresh failed", {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+        if (requestId !== this.playTrackRequestId) return false;
+      }
       if (queueContext !== undefined) {
         this.queueContext = queueContext;
       } else if (playbackQueue && playbackQueue.length > 1) {
@@ -554,7 +567,7 @@ export class PlayerController {
        */
       const isDownloaded = isTrackDownloaded(videoId);
       const offlineTrack = getOfflineTrack(videoId);
-      const knownTrack = queuedTrack ?? offlineTrack;
+      const knownTrack = queuedTrack ?? offlineTrack ?? this.warmedTrackMetadata.get(videoId);
       const mergeWithQueued = (fetched: Track): Track => (queuedTrack
         ? {
           ...fetched,
@@ -655,11 +668,31 @@ export class PlayerController {
       const alreadyPlayingAfterPreloadSwap = isPreloaded && this.loadedTrackId === track.id;
       let playbackStarted = true;
       if (!alreadyPlayingAfterPreloadSwap) {
-        playbackStarted = await this.playLoadedTrack();
-        if (!playbackStarted) {
-          logInternalWarn("PlayerController.playTrackById initial playLoadedTrack returned false, retrying once", {
+        try {
+          playbackStarted = await this.playLoadedTrack();
+        } catch (playError) {
+          logInternalWarn("PlayerController.playTrackById initial playLoadedTrack threw, recovering audio route", {
+            trackId: track.id,
+            error: getErrorMessage(playError),
+          });
+          playbackStarted = false;
+        }
+        if (!playbackStarted && requestId === this.playTrackRequestId) {
+          logInternalWarn("PlayerController.playTrackById playLoadedTrack failed, refreshing audio route and reloading", {
             trackId: track.id,
           });
+          this.loadedTrackId = null;
+          this.audioEngine.stop();
+          if (usesRustAudioEngine()) {
+            try {
+              await setOutputDevice(null);
+            } catch {
+              // ignore
+            }
+          }
+          if (requestId !== this.playTrackRequestId) return false;
+          await this.ensureTrackLoaded(track, requestId, false, expectedAdvance);
+          if (requestId !== this.playTrackRequestId) return false;
           playbackStarted = await this.playLoadedTrack();
         }
       }
@@ -2454,6 +2487,11 @@ export class PlayerController {
     if (!this.dataSource.getStreamData) return;
     if (this.warmingStream && this.warmingTrackId === next.id) return;
 
+    const bufferedNext = this.getBufferedStream(next.id);
+    if (bufferedNext && this.warmedStream?.trackId !== next.id) {
+      this.warmedStream = { trackId: next.id, data: bufferedNext };
+    }
+
     if (this.warmedStream?.trackId === next.id) {
       if (this.audioEngine.usesRustAudio() && !this.audioEngine.hasPreloaded(next.id) && !this.audioEngine.isUsingHtmlAudio()) {
         if (this.warmedStream.data.rustSource) {
@@ -2609,11 +2647,16 @@ export class PlayerController {
    * Stored in `hoverWarmedStream` separately from the queue's standby deck so hovering over a card
    * never evicts or races the preloaded Up Next track in the Rust standby deck.
    */
-  warmTrack(track: Track): void {
+  warmTrack(track: Track, options?: { force?: boolean }): void {
+    this.warmedTrackMetadata.set(track.id, track);
+    if (this.warmedTrackMetadata.size > 16) {
+      const oldestKey = this.warmedTrackMetadata.keys().next().value;
+      if (oldestKey) this.warmedTrackMetadata.delete(oldestKey);
+    }
     if (!this.dataSource.getStreamData) return;
-    if (this.state.status === "loading") return;
+    if (!options?.force && this.state.status === "loading") return;
     const failedAt = this.warmFailedTracks.get(track.id);
-    if (failedAt !== undefined && Date.now() - failedAt < 60_000) return;
+    if (!options?.force && failedAt !== undefined && Date.now() - failedAt < 60_000) return;
     if (track.source === "local" || isTrackDownloaded(track.id)) return;
     if (!this.audioEngine.usesNativeAudio() && !this.audioEngine.usesRustAudio()) return;
     if (this.warmedStream?.trackId === track.id || this.hoverWarmedStream?.trackId === track.id) return;

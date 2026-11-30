@@ -1,6 +1,6 @@
 [package]
 name = "neno"
-version = "1.2.3"
+version = "1.2.4"
 description = "Neon Music - a music client"
 authors = ["you"]
 edition = "2021"

@@ -5287,24 +5287,40 @@ pub(crate) async fn resolve_direct_youtube_audio_stream(
         let mut best_url: Option<String> = None;
         let mut best_mime: Option<String> = None;
         let mut best_clen: Option<u64> = None;
-        let mut best_is_mp4 = false;
         let mut best_bitrate = 0u64;
+        let mut best_sample_rate = 0u64;
+        let mut best_opus_bonus = 0u8;
 
         for fmt in formats {
             let Some(obj) = fmt.as_object() else { continue };
             let Some(url) = obj.get("url").and_then(|u| u.as_str()) else { continue };
             let Some(mime_str) = obj.get("mimeType").and_then(|m| m.as_str()) else { continue };
-            if !mime_str.starts_with("audio/") {
+            let lower_mime = mime_str.to_ascii_lowercase();
+            if !lower_mime.starts_with("audio/")
+                || lower_mime.contains("ec-3")
+                || lower_mime.contains("ac-3")
+            {
                 continue;
             }
             #[cfg(target_os = "android")]
-            if !mime_str.starts_with("audio/mp4") {
+            if !lower_mime.starts_with("audio/mp4") || lower_mime.contains("opus") {
                 continue;
             }
-            let bitrate = obj.get("bitrate").and_then(|b| b.as_u64()).unwrap_or(0);
-            let is_mp4 = mime_str.starts_with("audio/mp4");
-            let is_better = is_mp4 && !best_is_mp4 || (is_mp4 == best_is_mp4 && bitrate > best_bitrate);
-            if is_better {
+            let bitrate = obj
+                .get("bitrate")
+                .and_then(|b| b.as_u64())
+                .filter(|&b| b > 0)
+                .or_else(|| obj.get("averageBitrate").and_then(|b| b.as_u64()))
+                .unwrap_or(0);
+            let sample_rate = obj
+                .get("audioSampleRate")
+                .and_then(|v| v.as_str().and_then(|s| s.parse::<u64>().ok()).or_else(|| v.as_u64()))
+                .unwrap_or(0);
+            let opus_bonus = u8::from(lower_mime.contains("opus"));
+            let is_better = bitrate > best_bitrate
+                || (bitrate == best_bitrate && sample_rate > best_sample_rate)
+                || (bitrate == best_bitrate && sample_rate == best_sample_rate && opus_bonus > best_opus_bonus);
+            if best_url.is_none() || is_better {
                 best_url = Some(url.to_string());
                 best_mime = Some(
                     mime_str
@@ -5317,8 +5333,9 @@ pub(crate) async fn resolve_direct_youtube_audio_stream(
                 best_clen = obj
                     .get("contentLength")
                     .and_then(|v| v.as_str().and_then(|s| s.parse::<u64>().ok()).or_else(|| v.as_u64()));
-                best_is_mp4 = is_mp4;
                 best_bitrate = bitrate;
+                best_sample_rate = sample_rate;
+                best_opus_bonus = opus_bonus;
             }
         }
 

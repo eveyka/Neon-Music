@@ -53,4 +53,28 @@ equal(
 
 equal(selectFormatForQuality([], "high"), undefined, "no formats yields undefined");
 
+// At identical bitrate, higher sample rate and Opus win the tie cleanly.
+equal(
+  selectFormatForQuality(
+    [
+      { bitrate: 128_000, audio_sample_rate: "44100", mime_type: "audio/mp4" },
+      { bitrate: 128_000, audio_sample_rate: "48000", mime_type: "audio/mp4" },
+    ],
+    "high",
+  )?.audio_sample_rate,
+  "48000",
+  "higher sample rate breaks equal-bitrate ties",
+);
+equal(
+  selectFormatForQuality(
+    [
+      { bitrate: 160_000, audio_sample_rate: "48000", mime_type: "audio/mp4" },
+      { bitrate: 160_000, audio_sample_rate: "48000", mime_type: "audio/webm; codecs=\"opus\"" },
+    ],
+    "high",
+  )?.mime_type,
+  "audio/webm; codecs=\"opus\"",
+  "Opus breaks equal-bitrate and equal-sample-rate ties",
+);
+
 console.log("audioQuality: ok");

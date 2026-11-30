@@ -45,6 +45,27 @@ const MAX_GAIN_DB: f32 = 12.0;
  */
 const DENORMAL_FLOOR: f32 = 1e-15;
 
+/// Ceiling where soft-knee peak limiting stops, leaving headroom before OS/AAudio hard clipping.
+const LIMITER_CEILING: f32 = 0.985;
+/// Knee start when EQ processing is active: transparent below 0.88, smooth tanh saturation above.
+const EQ_LIMITER_KNEE: f32 = 0.88;
+
+/// Leaves normal signal untouched and smoothly rounds peaks before they hit digital 0 dBFS.
+#[inline]
+fn soft_limit(value: f32, knee: f32) -> f32 {
+    if !value.is_finite() {
+        return 0.0;
+    }
+    let abs = value.abs();
+    if abs <= knee {
+        return value;
+    }
+    let headroom = (LIMITER_CEILING - knee).max(f32::EPSILON);
+    let excess = (abs - knee) / headroom;
+    let shaped = knee + headroom * excess.tanh();
+    value.signum() * shaped.min(LIMITER_CEILING)
+}
+
 #[inline]
 fn flush_denormal(value: f32) -> f32 {
     if value.abs() < DENORMAL_FLOOR {
@@ -287,14 +308,15 @@ impl<S: Source> Iterator for EqualizedSource<S> {
         let channel = self.channel_index;
         self.channel_index = (self.channel_index + 1) % self.filters.len();
         if self.bypass {
-            return Some(sample);
+            // Flat EQ stays bit-exact up to the overshoot safety ceiling, catching only >0 dBFS peaks.
+            return Some(soft_limit(sample, LIMITER_CEILING));
         }
 
         let mut output = sample * self.preamp;
         for filter in &mut self.filters[channel] {
             output = filter.process(output);
         }
-        Some(output)
+        Some(soft_limit(output, EQ_LIMITER_KNEE))
     }
 
     #[inline]
@@ -345,7 +367,10 @@ impl<S: Source> Source for EqualizedSource<S> {
 
 #[cfg(test)]
 mod tests {
-    use super::{flush_denormal, Biquad, EqualizerValues, BAND_COUNT, BAND_HZ, MAX_GAIN_DB};
+    use super::{
+        flush_denormal, soft_limit, Biquad, EqualizerValues, BAND_COUNT, BAND_HZ, EQ_LIMITER_KNEE,
+        LIMITER_CEILING, MAX_GAIN_DB,
+    };
 
     /// A value below the floor lands on exact zero; an audible one passes through untouched,
     /// regardless of sign.
@@ -446,5 +471,15 @@ mod tests {
         let mut trimmed = EqualizerValues::FLAT;
         trimmed.preamp_db = -3.0;
         assert!(!trimmed.is_flat());
+    }
+
+    #[test]
+    fn soft_limiter_protects_headroom_without_coloring_normal_audio() {
+        assert_eq!(soft_limit(0.5, EQ_LIMITER_KNEE), 0.5);
+        assert_eq!(soft_limit(-0.85, EQ_LIMITER_KNEE), -0.85);
+        assert_eq!(soft_limit(0.95, LIMITER_CEILING), 0.95);
+        assert!(soft_limit(3.2, EQ_LIMITER_KNEE) < 1.0);
+        assert!(soft_limit(-3.2, EQ_LIMITER_KNEE) > -1.0);
+        assert_eq!(soft_limit(f32::NAN, EQ_LIMITER_KNEE), 0.0);
     }
 }
