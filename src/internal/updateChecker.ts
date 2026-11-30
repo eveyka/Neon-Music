@@ -70,21 +70,46 @@ interface GithubReleaseResponse {
   assets?: GithubAsset[];
 }
 
+function getAndroidAbis(): string {
+  if (typeof window === "undefined") return "";
+  const bridge = (
+    window as unknown as {
+      AndroidMediaBridge?: {
+        getDeviceAbis?: () => string;
+      };
+    }
+  ).AndroidMediaBridge;
+  if (bridge && typeof bridge.getDeviceAbis === "function") {
+    try {
+      return String(bridge.getDeviceAbis() || "").toLowerCase();
+    } catch {
+      return "";
+    }
+  }
+  return "";
+}
+
 function pickBestApkUrl(assets: GithubAsset[] = []): string | undefined {
   const apks = assets.filter((a) => a.name.toLowerCase().endsWith(".apk"));
   if (apks.length === 0) return undefined;
 
+  const nativeAbis = getAndroidAbis();
   const ua = typeof navigator !== "undefined" ? navigator.userAgent.toLowerCase() : "";
-  const isArm64 = /arm64|aarch64/.test(ua);
-  const isX86_64 = /x86_64|x64|amd64/.test(ua);
-  const isArm32 = /armv7|armeabi/.test(ua);
+  const archHint = nativeAbis || ua;
+  const isArm64 = /arm64|aarch64/.test(archHint);
+  const isX86_64 = /x86_64|x64|amd64/.test(archHint);
+  const isArm32 = /armv7|armeabi/.test(archHint);
 
   const universal = apks.find((a) => /universal/i.test(a.name));
-  if (isX86_64) {
+  if (isArm64) {
+    const arm64 = apks.find((a) => /arm64|aarch64/i.test(a.name));
+    if (arm64) return arm64.browser_download_url;
+    if (universal) return universal.browser_download_url;
+  } else if (isX86_64) {
     const match = apks.find((a) => /x86_64|x64/i.test(a.name));
     if (match) return match.browser_download_url;
     if (universal) return universal.browser_download_url;
-  } else if (isArm32 && !isArm64) {
+  } else if (isArm32) {
     const match = apks.find((a) => /armeabi|v7a/i.test(a.name));
     if (match) return match.browser_download_url;
     if (universal) return universal.browser_download_url;

@@ -6013,6 +6013,7 @@ export class YouTubeMusicDataSource extends DataSource {
 
     const resolvePromise = (async () => {
       let streamUrl: string | null = null;
+      let streamClient: ClientLabel | null = null;
       let streamMimeType = "audio/webm; codecs=\"opus\"";
       let streamContentLength: number | undefined = undefined;
 
@@ -6094,6 +6095,7 @@ export class YouTubeMusicDataSource extends DataSource {
           }
 
           streamUrl = decipheredUrl;
+          streamClient = label;
           streamMimeType = (format as any).mime_type ?? "audio/webm; codecs=\"opus\"";
           streamContentLength = (format as any).content_length
             ? Number((format as any).content_length)
@@ -6130,7 +6132,9 @@ export class YouTubeMusicDataSource extends DataSource {
       const resolved = {
         url: streamUrl,
         mimeType: streamMimeType,
-        cookie: this.musicCookie ?? undefined,
+        // Never attach the authenticated user cookie to URLs minted by the anonymous "download"
+        // client: googlevideo rejects mismatched session cookies on range chunks with HTTP 403.
+        cookie: streamClient === "download" ? undefined : (this.musicCookie ?? undefined),
         contentLength: streamContentLength,
       };
       setCachedStreamUrl(cacheKey, resolved);

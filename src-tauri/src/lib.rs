@@ -4028,40 +4028,22 @@ fn emit_offline_progress(
     }
 }
 
-/// Downloads a track to the offline store, reporting real progress as it goes.
-///
-/// Tries parallel range requests first and falls back to a single stream when the server
-/// answers 200 instead of 206 — a server that ignores Range would otherwise hand back the
-/// whole body for every chunk and the pieces would be spliced into nonsense.
-#[tauri::command]
-async fn offline_audio_save(
-    app: tauri::AppHandle,
-    url: String,
-    track_id: String,
-    cookie: Option<String>,
-) -> Result<u64, CommandError> {
-    let request_url = url::Url::parse(&url)
+async fn fetch_verified_offline_audio(
+    app: &tauri::AppHandle,
+    url: &str,
+    track_id: &str,
+    cookie: Option<&str>,
+    expected_total_hint: Option<u64>,
+) -> Result<(Vec<u8>, u64), CommandError> {
+    let request_url = url::Url::parse(url)
         .map_err(|error| cache_error(format!("audio URL parse failed: {error}")))?;
-    let started_at = Instant::now();
-
-    /*
-     * One line per download attempt, carrying the track it belongs to. The refusals used to be
-     * correlatable only by their position in the file, which made a ladder of attempts across
-     * several tracks genuinely hard to read.
-     *
-     * The URL is passed raw: the eprintln! macro sanitizes every line on its way out, so
-     * pre-sanitizing here would redact the redaction and report the length of "[105ch]" rather
-     * than of the signature.
-     */
-    eprintln!(
-        "[internal][tauri][info] offline_audio_save request track_id={} url={}",
-        track_id, url
-    );
-
-    let total_bytes = signed_content_length(&request_url).unwrap_or(0);
+    let total_bytes = signed_content_length(&request_url)
+        .or(expected_total_hint)
+        .unwrap_or(0);
     let mut last_percent: u8 = 0;
-    let bytes = fetch_audio_ranged(&url, &track_id, cookie.as_deref(), |received, total| {
-        emit_offline_progress(&app, &track_id, received, total, &mut last_percent);
+    let bytes = fetch_audio_ranged(url, track_id, cookie, |received, total| {
+        let effective_total = if total > 0 { total } else { total_bytes };
+        emit_offline_progress(app, track_id, received, effective_total, &mut last_percent);
     })
     .await?;
 
@@ -4075,8 +4057,104 @@ async fn offline_audio_save(
             total_bytes
         )));
     }
+    Ok((bytes, total_bytes))
+}
 
-    write_offline_entry(&app, &track_id, &bytes, started_at, total_bytes > AUDIO_MIN_CHUNK_BYTES)
+/// Downloads a track to the offline store, reporting real progress as it goes.
+///
+/// Tries parallel range requests first and falls back to a single stream when the server
+/// answers 200 instead of 206 — a server that ignores Range would otherwise hand back the
+/// whole body for every chunk and the pieces would be spliced into nonsense.
+#[tauri::command]
+async fn offline_audio_save(
+    app: tauri::AppHandle,
+    url: String,
+    track_id: String,
+    cookie: Option<String>,
+) -> Result<u64, CommandError> {
+    let started_at = Instant::now();
+    let trimmed_url = url.trim();
+
+    /*
+     * One line per download attempt, carrying the track it belongs to. The refusals used to be
+     * correlatable only by their position in the file, which made a ladder of attempts across
+     * several tracks genuinely hard to read.
+     *
+     * The URL is passed raw: the eprintln! macro sanitizes every line on its way out, so
+     * pre-sanitizing here would redact the redaction and report the length of "[105ch]" rather
+     * than of the signature.
+     */
+    eprintln!(
+        "[internal][tauri][info] offline_audio_save request track_id={} url={}",
+        track_id, trimmed_url
+    );
+
+    let primary_error = if !trimmed_url.is_empty() {
+        match fetch_verified_offline_audio(
+            &app,
+            trimmed_url,
+            &track_id,
+            cookie.as_deref(),
+            None,
+        )
+        .await
+        {
+            Ok((bytes, total_bytes)) => {
+                return write_offline_entry(
+                    &app,
+                    &track_id,
+                    &bytes,
+                    started_at,
+                    total_bytes > AUDIO_MIN_CHUNK_BYTES,
+                );
+            }
+            Err(error) => Some(error),
+        }
+    } else {
+        None
+    };
+
+    if let Some(ref error) = primary_error {
+        eprintln!(
+            "[internal][tauri][warn] offline_audio_save primary failed track_id={} err={}; trying direct InnerTube fallback",
+            track_id, error.message
+        );
+    }
+
+    let (direct_url, _mime_type, expected_len) =
+        resolve_direct_youtube_audio_stream(&track_id)
+            .await
+            .map_err(|fallback_err| match primary_error {
+                Some(ref primary) => cache_error(format!(
+                    "{} (direct fallback also failed: {})",
+                    primary.message, fallback_err.message
+                )),
+                None => fallback_err,
+            })?;
+
+    eprintln!(
+        "[internal][tauri][info] offline_audio_save direct fallback request track_id={} url={}",
+        track_id, direct_url
+    );
+
+    let (bytes, total_bytes) =
+        fetch_verified_offline_audio(&app, &direct_url, &track_id, None, expected_len)
+            .await
+            .map_err(|fallback_err| match primary_error {
+                Some(ref primary) => cache_error(format!(
+                    "{} (direct fallback download failed: {})",
+                    primary.message, fallback_err.message
+                )),
+                None => fallback_err,
+            })?;
+
+    write_offline_entry(
+        &app,
+        &track_id,
+        &bytes,
+        started_at,
+        total_bytes > AUDIO_MIN_CHUNK_BYTES,
+    )
 }
 
 /**

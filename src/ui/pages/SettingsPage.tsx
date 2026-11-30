@@ -947,8 +947,12 @@ export function SettingsPage({
     try {
       await installUpdate(updateResult, setUpdateProgress);
       setUpdateStatus("idle");
-    } catch {
-      setUpdateError("Unable to install the update. Please check your connection and try again.");
+    } catch (error) {
+      setUpdateError(
+        error instanceof Error && error.message
+          ? error.message
+          : "Unable to install the update. Please check your connection and try again.",
+      );
       setUpdateStatus("error");
     }
   };

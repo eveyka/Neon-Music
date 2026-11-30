@@ -301,9 +301,14 @@ type StreamUrlResolver = (
 ) => Promise<{ url: string; mimeType: string; cookie?: string; contentLength?: number }>;
 
 let resolveStreamUrl: StreamUrlResolver | null = null;
+let invalidateStreamCache: ((trackId: string) => void) | null = null;
 
-export function setOfflineStreamResolver(resolver: StreamUrlResolver): void {
+export function setOfflineStreamResolver(
+  resolver: StreamUrlResolver,
+  invalidate?: (trackId: string) => void,
+): void {
   resolveStreamUrl = resolver;
+  invalidateStreamCache = invalidate ?? null;
 }
 
 export function queueDownload(track: Track): void {
@@ -430,13 +435,52 @@ async function pump(): Promise<void> {
 
       try {
         logInternalInfo("offlineStore.download start", { trackId, title: track.title });
-        const { url, mimeType, cookie } = await resolveStreamUrl(track, getDownloadQuality());
+        let url = "";
+        let mimeType = "audio/mp4";
+        let cookie: string | undefined;
+        try {
+          const resolved = await resolveStreamUrl(track, getDownloadQuality());
+          url = resolved.url;
+          mimeType = resolved.mimeType;
+          cookie = resolved.cookie;
+        } catch (resolveError) {
+          // Let Rust attempt direct native ANDROID_VR / iOS resolution if JS resolver failed
+          logInternalWarn("offlineStore.resolveStreamUrl failed, trying native fallback", {
+            trackId,
+            error: resolveError instanceof Error ? resolveError.message : String(resolveError),
+          });
+        }
+
         if (cancelledIds.has(trackId)) {
           cancelledIds.delete(trackId);
           setState({ downloadingId: null, progress: null });
           continue;
         }
-        const byteLength = await invoke<number>("offline_audio_save", { url, trackId, cookie });
+
+        let byteLength: number;
+        try {
+          byteLength = await invoke<number>("offline_audio_save", { url, trackId, cookie });
+        } catch (saveErr) {
+          if (cancelledIds.has(trackId) || !url) throw saveErr;
+          // Cached URL may have expired or been refused; invalidate and resolve a fresh URL once
+          logInternalWarn("offlineStore.download retrying with fresh stream URL", {
+            trackId,
+            error: saveErr instanceof Error ? saveErr.message : String(saveErr),
+          });
+          invalidateStreamCache?.(trackId);
+          const fresh = await resolveStreamUrl(track, getDownloadQuality());
+          mimeType = fresh.mimeType;
+          if (cancelledIds.has(trackId)) {
+            cancelledIds.delete(trackId);
+            setState({ downloadingId: null, progress: null });
+            continue;
+          }
+          byteLength = await invoke<number>("offline_audio_save", {
+            url: fresh.url,
+            trackId,
+            cookie: fresh.cookie,
+          });
+        }
         if (cancelledIds.has(trackId)) {
           cancelledIds.delete(trackId);
           void invoke("offline_audio_remove", { trackId }).catch(() => {});

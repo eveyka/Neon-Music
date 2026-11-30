@@ -29,21 +29,24 @@ export const searchController = new SearchController(dataSource);
  * The offline queue needs a stream URL but must not depend on any particular data source, so
  * the source is injected here where both are already in scope.
  */
-setOfflineStreamResolver((track, quality) => {
-  /*
-   * `resolveDownloadUrl`, never `resolveStreamUrl`. The two differ only in client order, but
-   * the download one never reads the authenticated-streaming preference — binding it here is
-   * what keeps that guarantee at the wiring site rather than inside a shared function.
-   */
-  const resolver = (dataSource as {
-    resolveDownloadUrl?: (
-      t: typeof track,
-      q: typeof quality,
-    ) => Promise<{ url: string; mimeType: string; cookie?: string }>;
-  }).resolveDownloadUrl;
-  if (!resolver) throw new Error("Downloads are unavailable for this source.");
-  return resolver.call(dataSource, track, quality);
-});
+setOfflineStreamResolver(
+  (track, quality) => {
+    /*
+     * `resolveDownloadUrl`, never `resolveStreamUrl`. The two differ only in client order, but
+     * the download one never reads the authenticated-streaming preference — binding it here is
+     * what keeps that guarantee at the wiring site rather than inside a shared function.
+     */
+    const resolver = (dataSource as {
+      resolveDownloadUrl?: (
+        t: typeof track,
+        q: typeof quality,
+      ) => Promise<{ url: string; mimeType: string; cookie?: string }>;
+    }).resolveDownloadUrl;
+    if (!resolver) throw new Error("Downloads are unavailable for this source.");
+    return resolver.call(dataSource, track, quality);
+  },
+  (trackId) => dataSource.invalidateStreamUrl(trackId),
+);
 
 if (typeof window !== "undefined") {
   void hydrateOfflineStore();

@@ -33,6 +33,8 @@ export function DownloadButton() {
   const isDownloading = offline.downloadingId === track.id;
   const queuePosition = offline.queued.indexOf(track.id);
   const isQueued = queuePosition >= 0;
+  const failedError = offline.failed[track.id];
+  const isFailed = Boolean(failedError) && !isReady && !isDownloading && !isQueued;
   const progress = isDownloading ? offline.progress : null;
 
   const label = isReady
@@ -43,7 +45,9 @@ export function DownloadButton() {
         : `Downloading, ${Math.round(progress)}% — cancel`
       : isQueued
         ? `Queued to download, ${queuePosition + 1} in line — cancel`
-        : "Download for offline";
+        : isFailed
+          ? "Download failed — tap to retry"
+          : "Download for offline";
 
   const onClick = () => {
     if (isReady) void removeDownload(track.id);
@@ -60,9 +64,11 @@ export function DownloadButton() {
           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
           isReady || isDownloading
             ? "text-primary"
-            : isQueued
-              ? "text-muted-foreground"
-              : "text-muted-foreground hover:text-foreground",
+            : isFailed
+              ? "text-destructive hover:text-destructive/80"
+              : isQueued
+                ? "text-muted-foreground"
+                : "text-muted-foreground hover:text-foreground",
         )}
         onClick={onClick}
         aria-label={label}
