@@ -1035,29 +1035,52 @@ pub(crate) fn is_android_app_in_foreground() -> bool {
         let Ok(vm) = jni::JavaVM::from_raw(vm_ptr as *mut jni::sys::JavaVM) else {
             return false;
         };
-        let Ok(mut env) = vm.attach_current_thread_permanently() else {
+        let Ok(mut env) = vm.attach_current_thread() else {
             return false;
         };
-        let Ok(main_cls) = env.find_class("com/neno/desktop/MainActivity") else {
-            return false;
-        };
-        let Ok(instance_val) = env.get_static_field(
-            &main_cls,
-            "instance",
-            "Lcom/neno/desktop/MainActivity;",
-        ) else {
-            return false;
-        };
-        let Ok(instance_obj) = instance_val.l() else {
-            return false;
-        };
-        if instance_obj.is_null() {
-            return false;
-        }
-        match env.call_method(&instance_obj, "isAppInteractiveAndForeground", "()Z", &[]) {
-            Ok(val) => val.z().unwrap_or(false),
-            Err(_) => false,
-        }
+        let result = env
+            .with_local_frame(16, |env| -> jni::errors::Result<bool> {
+                if !ctx.context().is_null() {
+                    let context_obj =
+                        jni::objects::JObject::from_raw(ctx.context() as jni::sys::jobject);
+                    crate::android_cache_classes(env, &context_obj);
+                    std::mem::forget(context_obj);
+                }
+                let Some(cls_ref) = crate::android_main_activity_class() else {
+                    return Ok(false);
+                };
+                let main_cls = jni::objects::JClass::from_raw(cls_ref.as_raw());
+                let instance_res = env.get_static_field(
+                    &main_cls,
+                    "instance",
+                    "Lcom/neno/desktop/MainActivity;",
+                );
+                std::mem::forget(main_cls);
+                let Ok(instance_val) = instance_res else {
+                    crate::android_clear_exception(env);
+                    return Ok(false);
+                };
+                let Ok(instance_obj) = instance_val.l() else {
+                    return Ok(false);
+                };
+                if instance_obj.is_null() {
+                    return Ok(false);
+                }
+                let fg = env
+                    .call_method(&instance_obj, "isAppInteractiveAndForeground", "()Z", &[])
+                    .and_then(|v| v.z())
+                    .unwrap_or_else(|_| {
+                        crate::android_clear_exception(env);
+                        false
+                    });
+                Ok(fg)
+            })
+            .unwrap_or_else(|_| {
+                crate::android_clear_exception(&mut env);
+                false
+            });
+        crate::android_clear_exception(&mut env);
+        result
     }
 }
 
@@ -1074,7 +1097,7 @@ fn notify_platform_media(
     position_sec: i64,
     playback_state: &str,
 ) {
-    use jni::objects::{JObject, JValue};
+    use jni::objects::{JClass, JObject, JValue};
 
     let duration_sec = track.duration_sec.max(0.0).round() as i64;
     unsafe {
@@ -1086,87 +1109,114 @@ fn notify_platform_media(
         let Ok(vm) = jni::JavaVM::from_raw(vm_ptr as *mut jni::sys::JavaVM) else {
             return;
         };
-        let Ok(mut env) = vm.attach_current_thread_permanently() else {
+        let Ok(mut env) = vm.attach_current_thread() else {
             return;
         };
-        let Ok(title_j) = env.new_string(&track.title) else {
-            return;
-        };
-        let Ok(artist_j) = env.new_string(&track.artist) else {
-            return;
-        };
-        let Ok(state_j) = env.new_string(playback_state) else {
-            return;
-        };
-        let artwork_j = match track.artwork_url.as_deref() {
-            Some(url) if !url.trim().is_empty() => match env.new_string(url) {
-                Ok(s) => JObject::from(s),
-                Err(_) => JObject::null(),
-            },
-            _ => JObject::null(),
-        };
-        let title_obj = JObject::from(title_j);
-        let artist_obj = JObject::from(artist_j);
-        let state_obj = JObject::from(state_j);
-
-        let invoked_via_activity = (|| -> bool {
-            let Ok(main_cls) = env.find_class("com/neno/desktop/MainActivity") else {
-                return false;
-            };
-            let Ok(instance_val) = env.get_static_field(
-                &main_cls,
-                "instance",
-                "Lcom/neno/desktop/MainActivity;",
-            ) else {
-                return false;
-            };
-            let Ok(instance_obj) = instance_val.l() else {
-                return false;
-            };
-            if instance_obj.is_null() {
-                return false;
-            }
-            env.call_method(
-                &instance_obj,
-                "updateMediaNotificationFromNative",
-                "(Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;JJLjava/lang/String;)V",
-                &[
-                    JValue::Object(&title_obj),
-                    JValue::Object(&artist_obj),
-                    JValue::Bool(u8::from(is_playing)),
-                    JValue::Object(&artwork_j),
-                    JValue::Long(duration_sec),
-                    JValue::Long(position_sec),
-                    JValue::Object(&state_obj),
-                ],
-            )
-            .is_ok()
-        })();
-
-        if !invoked_via_activity {
-            let context_ptr = ctx.context();
-            if !context_ptr.is_null() {
-                let context_obj = JObject::from_raw(context_ptr as jni::sys::jobject);
-                if let Ok(service_cls) = env.find_class("com/neno/desktop/MediaPlaybackService") {
-                    let _ = env.call_static_method(
-                        &service_cls,
-                        "startOrUpdateFromNative",
-                        "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;JJLjava/lang/String;)V",
-                        &[
-                            JValue::Object(&context_obj),
-                            JValue::Object(&title_obj),
-                            JValue::Object(&artist_obj),
-                            JValue::Bool(u8::from(is_playing)),
-                            JValue::Object(&artwork_j),
-                            JValue::Long(duration_sec),
-                            JValue::Long(position_sec),
-                            JValue::Object(&state_obj),
-                        ],
-                    );
-                }
+        let _ = env.with_local_frame(24, |env| -> jni::errors::Result<()> {
+            if !ctx.context().is_null() {
+                let context_obj = JObject::from_raw(ctx.context() as jni::sys::jobject);
+                crate::android_cache_classes(env, &context_obj);
                 std::mem::forget(context_obj);
             }
-        }
+            let Ok(title_j) = env.new_string(&track.title) else {
+                crate::android_clear_exception(env);
+                return Ok(());
+            };
+            let Ok(artist_j) = env.new_string(&track.artist) else {
+                crate::android_clear_exception(env);
+                return Ok(());
+            };
+            let Ok(state_j) = env.new_string(playback_state) else {
+                crate::android_clear_exception(env);
+                return Ok(());
+            };
+            let artwork_j = match track.artwork_url.as_deref() {
+                Some(url) if !url.trim().is_empty() => match env.new_string(url) {
+                    Ok(s) => JObject::from(s),
+                    Err(_) => {
+                        crate::android_clear_exception(env);
+                        JObject::null()
+                    }
+                },
+                _ => JObject::null(),
+            };
+            let title_obj = JObject::from(title_j);
+            let artist_obj = JObject::from(artist_j);
+            let state_obj = JObject::from(state_j);
+
+            let invoked_via_activity = if let Some(cls_ref) = crate::android_main_activity_class() {
+                let main_cls = JClass::from_raw(cls_ref.as_raw());
+                let inst_res = env.get_static_field(
+                    &main_cls,
+                    "instance",
+                    "Lcom/neno/desktop/MainActivity;",
+                );
+                std::mem::forget(main_cls);
+                match inst_res.and_then(|v| v.l()) {
+                    Ok(instance_obj) if !instance_obj.is_null() => {
+                        let ok = env
+                            .call_method(
+                                &instance_obj,
+                                "updateMediaNotificationFromNative",
+                                "(Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;JJLjava/lang/String;)V",
+                                &[
+                                    JValue::Object(&title_obj),
+                                    JValue::Object(&artist_obj),
+                                    JValue::Bool(u8::from(is_playing)),
+                                    JValue::Object(&artwork_j),
+                                    JValue::Long(duration_sec),
+                                    JValue::Long(position_sec),
+                                    JValue::Object(&state_obj),
+                                ],
+                            )
+                            .is_ok();
+                        if !ok {
+                            crate::android_clear_exception(env);
+                        }
+                        ok
+                    }
+                    Ok(_) => false,
+                    Err(_) => {
+                        crate::android_clear_exception(env);
+                        false
+                    }
+                }
+            } else {
+                false
+            };
+
+            if !invoked_via_activity {
+                let context_ptr = ctx.context();
+                if !context_ptr.is_null() {
+                    if let Some(svc_ref) = crate::android_media_service_class() {
+                        let context_obj = JObject::from_raw(context_ptr as jni::sys::jobject);
+                        let service_cls = JClass::from_raw(svc_ref.as_raw());
+                        let res = env.call_static_method(
+                            &service_cls,
+                            "startOrUpdateFromNative",
+                            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;JJLjava/lang/String;)V",
+                            &[
+                                JValue::Object(&context_obj),
+                                JValue::Object(&title_obj),
+                                JValue::Object(&artist_obj),
+                                JValue::Bool(u8::from(is_playing)),
+                                JValue::Object(&artwork_j),
+                                JValue::Long(duration_sec),
+                                JValue::Long(position_sec),
+                                JValue::Object(&state_obj),
+                            ],
+                        );
+                        if res.is_err() {
+                            crate::android_clear_exception(env);
+                        }
+                        std::mem::forget(service_cls);
+                        std::mem::forget(context_obj);
+                    }
+                }
+            }
+            Ok(())
+        });
+        crate::android_clear_exception(&mut env);
     }
 }
 

@@ -93,7 +93,14 @@ export function useDownloadQuality(): AudioQuality {
  * fallback when nothing sits below the target, since the cheapest option is then the closest.
  */
 export function selectFormatForQuality<
-  T extends { bitrate?: number | null; audio_sample_rate?: number | string | null; mime_type?: string | null },
+  T extends {
+    bitrate?: number | null;
+    audio_sample_rate?: number | string | null;
+    mime_type?: string | null;
+    is_drc?: boolean | null;
+    xtags?: string | null;
+    audio_track?: { audio_is_default?: boolean | null; id?: string | null } | null;
+  },
 >(
   formats: T[],
   quality: AudioQuality,
@@ -106,10 +113,26 @@ export function selectFormatForQuality<
   };
   const codecBonus = (f: T): number => {
     const mime = (f.mime_type ?? "").toLowerCase();
-    return mime.includes("opus") ? 1 : 0;
+    if (mime.includes("opus")) return 2;
+    // HE-AAC (mp4a.40.5) relies on SBR which symphonia decodes at half bandwidth.
+    if (mime.includes("mp4a.40.5")) return -1;
+    return 1;
   };
+  const isDrc = (f: T): boolean =>
+    Boolean(f.is_drc) || String(f.xtags ?? "").toLowerCase().includes("drc");
+  const isNonDefaultDub = (f: T): boolean =>
+    f.audio_track?.audio_is_default === false;
 
   const ranked = [...formats].sort((left, right) => {
+    if (quality === "high") {
+      // Strongly prefer default/original full-bandwidth non-DRC streams when aiming for top quality.
+      const dubDiff = Number(isNonDefaultDub(left)) - Number(isNonDefaultDub(right));
+      if (dubDiff !== 0) return dubDiff;
+      const drcDiff = Number(isDrc(left)) - Number(isDrc(right));
+      if (drcDiff !== 0) return drcDiff;
+      const heAacDiff = Number(codecBonus(left) < 0) - Number(codecBonus(right) < 0);
+      if (heAacDiff !== 0) return heAacDiff;
+    }
     const bitrateDiff = (right.bitrate ?? 0) - (left.bitrate ?? 0);
     if (bitrateDiff !== 0) return bitrateDiff;
     const rateDiff = sampleRateOf(right) - sampleRateOf(left);

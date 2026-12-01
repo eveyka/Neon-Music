@@ -38,6 +38,16 @@ import java.util.concurrent.Executors
 class MediaPlaybackService : Service() {
 
     companion object {
+        init {
+            try {
+                System.loadLibrary("neno_lib")
+            } catch (_: Throwable) {
+                try {
+                    System.loadLibrary("zuno_lib")
+                } catch (_: Throwable) {}
+            }
+        }
+
         const val CHANNEL_ID = "neno_playback_channel"
         const val NOTIFICATION_ID = 1001
 
@@ -155,6 +165,20 @@ class MediaPlaybackService : Service() {
     private var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
     private var mediaSession: MediaSessionCompat? = null
     private val imageExecutor = Executors.newSingleThreadExecutor()
+    private val nativeCommandExecutor = Executors.newSingleThreadExecutor()
+    @Volatile
+    private var nativeContextReady = false
+
+    private external fun initAndroidContext(context: Context)
+    private external fun nativeMediaCommand(command: String): Boolean
+
+    private fun ensureNativeContext() {
+        if (nativeContextReady) return
+        try {
+            initAndroidContext(applicationContext)
+            nativeContextReady = true
+        } catch (_: Throwable) {}
+    }
 
     private var audioManager: AudioManager? = null
     // Interruption State Management ("Shift System")
@@ -479,6 +503,7 @@ class MediaPlaybackService : Service() {
         super.onCreate()
         isServiceRunning = true
         try {
+            ensureNativeContext()
             audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             createNotificationChannel()
             acquireWakeLock()
@@ -822,11 +847,30 @@ class MediaPlaybackService : Service() {
         if (act != null) {
             act.dispatchMediaControl(command)
         } else {
-            sendBroadcast(
-                Intent("com.neno.desktop.MEDIA_CONTROL")
-                    .setPackage(packageName)
-                    .putExtra("command", command)
-            )
+            val supportsDirectNative =
+                command == "next" ||
+                    command == "prev" ||
+                    command == "play" ||
+                    command == "pause" ||
+                    command == "toggle" ||
+                    command == "playPause" ||
+                    command == "audioDeviceChanged" ||
+                    command == "outputDeviceChanged" ||
+                    command.startsWith("seekTo:")
+            if (supportsDirectNative) {
+                nativeCommandExecutor.execute {
+                    try {
+                        ensureNativeContext()
+                        nativeMediaCommand(command)
+                    } catch (_: Throwable) {}
+                }
+            } else {
+                sendBroadcast(
+                    Intent("com.neno.desktop.MEDIA_CONTROL")
+                        .setPackage(packageName)
+                        .putExtra("command", command)
+                )
+            }
         }
     }
 
@@ -1435,6 +1479,7 @@ class MediaPlaybackService : Service() {
             mediaSession = null
         } catch (_: Exception) {}
         imageExecutor.shutdown()
+        nativeCommandExecutor.shutdown()
         super.onDestroy()
     }
 }

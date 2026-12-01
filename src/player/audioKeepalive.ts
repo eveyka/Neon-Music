@@ -162,14 +162,13 @@ function getOrCreateKeepaliveAudio(): HTMLAudioElement | null {
 }
 
 export function startAudioKeepalive(): void {
-  // 1. Web Audio API keepalive: Runs on Android & Desktop.
-  startWebAudioKeepalive();
-
-  // 2. HTML5 audio keepalive: Only needed on mobile WebViews (Android/iOS) where Chromium
-  // requires an active HTML5 media element to keep the renderer awake in the background.
-  // On desktop WebViews, playing a hidden <audio> element registers a phantom browser media
-  // session with the OS (SMTC / MPRIS / Now Playing) alongside the native Rust engine.
-  if (!isMobileDevice) return;
+  // Desktop benefits from a low-gain WebAudio keepalive loop, whereas on Android running a
+  // simultaneous WebAudio AudioContext output track triggers multi-client HAL remixing on top
+  // of native AAudio; keep mobile keepalive to the muted <audio> element + wake-locked service.
+  if (!isMobileDevice) {
+    startWebAudioKeepalive();
+    return;
+  }
 
   try {
     const audio = getOrCreateKeepaliveAudio();

@@ -5090,9 +5090,11 @@ fn equalized<S>(source: S) -> (audio::BoxedSource, Option<f64>)
 where
     S: rodio::Source + Send + 'static,
 {
-    use rodio::Source as _;
     let duration = source.total_duration().map(|value| value.as_secs_f64());
-    let shaped = equalizer::EqualizedSource::new(source).limit(rodio::source::LimitSettings::new());
+    // EqualizedSource already enforces a transparent 0.985 ceiling when flat (bit-exact below)
+    // and soft-knee 0.88 limiting when EQ gains are active. Stacking rodio's default -1 dBFS /
+    // 4 dB-knee limiter on top compressed peaks starting at -3 dBFS and dulled dynamics.
+    let shaped = equalizer::EqualizedSource::new(source);
     (Box::new(shaped) as audio::BoxedSource, duration)
 }
 
@@ -5290,149 +5292,204 @@ fn native_audio_set_output_device(
 }
 
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+async fn fetch_direct_youtube_audio_candidate(
+    client: &reqwest::Client,
+    video_id: &str,
+    attempt_name: &str,
+    api_url: &str,
+    context: serde_json::Value,
+    client_name: &str,
+) -> Option<(String, String, Option<u64>)> {
+    let client_version = context
+        .get("client")
+        .and_then(|c| c.get("clientVersion"))
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let user_agent = context
+        .get("client")
+        .and_then(|c| c.get("userAgent"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("Mozilla/5.0")
+        .to_string();
+    let body = serde_json::json!({
+        "context": context,
+        "videoId": video_id,
+        "racyCheckOk": true,
+        "contentCheckOk": true
+    });
+    let body_str = serde_json::to_string(&body).ok()?;
+    let resp = client
+        .post(api_url)
+        .timeout(Duration::from_secs(8))
+        .header("Content-Type", "application/json")
+        .header("User-Agent", user_agent)
+        .header("Accept", "application/json")
+        .header("X-YouTube-Client-Name", client_name)
+        .header("X-YouTube-Client-Version", client_version)
+        .header("Referer", "https://www.youtube.com/")
+        .header("Origin", "https://www.youtube.com")
+        .body(body_str)
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let resp_text = resp.text().await.ok()?;
+    let json = serde_json::from_str::<serde_json::Value>(&resp_text).ok()?;
+    if json
+        .get("playabilityStatus")
+        .and_then(|p| p.get("status"))
+        .and_then(|s| s.as_str())
+        != Some("OK")
+    {
+        return None;
+    }
+    let formats = json
+        .get("streamingData")
+        .and_then(|sd| sd.get("adaptiveFormats"))
+        .and_then(|af| af.as_array())?;
+
+    let mut best_url: Option<String> = None;
+    let mut best_mime: Option<String> = None;
+    let mut best_clen: Option<u64> = None;
+    let mut best_rank: (u8, u8, u8, u64, u64, u8) = (0, 0, 0, 0, 0, 0);
+
+    for fmt in formats {
+        let Some(obj) = fmt.as_object() else { continue };
+        let Some(url) = obj.get("url").and_then(|u| u.as_str()) else { continue };
+        let Some(mime_str) = obj.get("mimeType").and_then(|m| m.as_str()) else { continue };
+        let lower_mime = mime_str.to_ascii_lowercase();
+        if !lower_mime.starts_with("audio/")
+            || lower_mime.contains("ec-3")
+            || lower_mime.contains("ac-3")
+        {
+            continue;
+        }
+        #[cfg(target_os = "android")]
+        if !lower_mime.starts_with("audio/mp4") || lower_mime.contains("opus") {
+            continue;
+        }
+        let clen_val = obj
+            .get("contentLength")
+            .and_then(|v| v.as_str().and_then(|s| s.parse::<u64>().ok()).or_else(|| v.as_u64()))
+            .or_else(|| url::Url::parse(url).ok().and_then(|u| signed_content_length(&u)));
+        if clen_val.unwrap_or(0) == 0 {
+            continue;
+        }
+        let is_default_track = obj
+            .get("audioTrack")
+            .and_then(|at| at.get("audioIsDefault"))
+            .and_then(|v| v.as_bool())
+            .map(u8::from)
+            .unwrap_or(1);
+        let not_drc = u8::from(
+            !obj.get("isDrc").and_then(|v| v.as_bool()).unwrap_or(false)
+                && !obj
+                    .get("xtags")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|x| x.to_ascii_lowercase().contains("drc")),
+        );
+        let not_he_aac = u8::from(!lower_mime.contains("mp4a.40.5"));
+        let bitrate = obj
+            .get("bitrate")
+            .and_then(|b| b.as_u64())
+            .filter(|&b| b > 0)
+            .or_else(|| obj.get("averageBitrate").and_then(|b| b.as_u64()))
+            .unwrap_or(0);
+        let sample_rate = obj
+            .get("audioSampleRate")
+            .and_then(|v| v.as_str().and_then(|s| s.parse::<u64>().ok()).or_else(|| v.as_u64()))
+            .unwrap_or(0);
+        let opus_bonus = u8::from(lower_mime.contains("opus"));
+        let rank = (is_default_track, not_drc, not_he_aac, bitrate, sample_rate, opus_bonus);
+        if best_url.is_none() || rank > best_rank {
+            best_url = Some(url.to_string());
+            best_mime = Some(
+                mime_str
+                    .split(';')
+                    .next()
+                    .unwrap_or("audio/mp4")
+                    .trim()
+                    .to_string(),
+            );
+            best_clen = clen_val;
+            best_rank = rank;
+        }
+    }
+
+    best_url.map(|url| {
+        eprintln!(
+            "[internal][tauri][info] resolve_direct_youtube_audio_stream candidate video_id={} client={} bitrate={}",
+            video_id, attempt_name, best_rank.3
+        );
+        (
+            url,
+            best_mime.unwrap_or_else(|| "audio/mp4".to_string()),
+            best_clen,
+        )
+    })
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub(crate) async fn resolve_direct_youtube_audio_candidates(
     video_id: &str,
 ) -> Result<Vec<(String, String, Option<u64>)>, CommandError> {
     let client = shared_proxy_client()?;
-    let attempts = [
-        ("YouTube ANDROID_VR", YOUTUBE_PLAYER_API_URL, create_android_vr_context(), "28"),
-        ("YouTube iOS", YOUTUBE_PLAYER_API_URL, create_ios_context(), "5"),
-        ("YouTube ANDROID", YOUTUBE_PLAYER_API_URL, create_android_context(), "3"),
-        ("YouTube TV", YOUTUBE_PLAYER_API_URL, create_tv_context(), "7"),
-    ];
+    let (vr_cand, ios_cand) = futures_util::future::join(
+        fetch_direct_youtube_audio_candidate(
+            client,
+            video_id,
+            "YouTube ANDROID_VR",
+            YOUTUBE_PLAYER_API_URL,
+            create_android_vr_context(),
+            "28",
+        ),
+        fetch_direct_youtube_audio_candidate(
+            client,
+            video_id,
+            "YouTube iOS",
+            YOUTUBE_PLAYER_API_URL,
+            create_ios_context(),
+            "5",
+        ),
+    )
+    .await;
+
     let mut results = Vec::new();
+    if let Some(c) = vr_cand {
+        results.push(c);
+    }
+    if let Some(c) = ios_cand {
+        results.push(c);
+    }
 
-    for (attempt_name, api_url, context, client_name) in attempts {
-        let client_version = context
-            .get("client")
-            .and_then(|c| c.get("clientVersion"))
-            .and_then(|v| v.as_str())
-            .unwrap_or_default();
-        let user_agent = context
-            .get("client")
-            .and_then(|c| c.get("userAgent"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("Mozilla/5.0");
-        let body = serde_json::json!({
-            "context": context,
-            "videoId": video_id,
-            "racyCheckOk": true,
-            "contentCheckOk": true
-        });
-        let Ok(body_str) = serde_json::to_string(&body) else {
-            continue;
-        };
-        let Ok(resp) = client
-            .post(api_url)
-            .timeout(Duration::from_secs(12))
-            .header("Content-Type", "application/json")
-            .header("User-Agent", user_agent)
-            .header("Accept", "application/json")
-            .header("X-YouTube-Client-Name", client_name)
-            .header("X-YouTube-Client-Version", client_version)
-            .header("Referer", "https://www.youtube.com/")
-            .header("Origin", "https://www.youtube.com")
-            .body(body_str)
-            .send()
-            .await
-        else {
-            continue;
-        };
-        if !resp.status().is_success() {
-            continue;
+    if results.is_empty() {
+        let (android_cand, tv_cand) = futures_util::future::join(
+            fetch_direct_youtube_audio_candidate(
+                client,
+                video_id,
+                "YouTube ANDROID",
+                YOUTUBE_PLAYER_API_URL,
+                create_android_context(),
+                "3",
+            ),
+            fetch_direct_youtube_audio_candidate(
+                client,
+                video_id,
+                "YouTube TV",
+                YOUTUBE_PLAYER_API_URL,
+                create_tv_context(),
+                "7",
+            ),
+        )
+        .await;
+        if let Some(c) = android_cand {
+            results.push(c);
         }
-        let Ok(resp_text) = resp.text().await else {
-            continue;
-        };
-        let Ok(json) = serde_json::from_str::<serde_json::Value>(&resp_text) else {
-            continue;
-        };
-        if json
-            .get("playabilityStatus")
-            .and_then(|p| p.get("status"))
-            .and_then(|s| s.as_str())
-            != Some("OK")
-        {
-            continue;
-        }
-        let Some(formats) = json
-            .get("streamingData")
-            .and_then(|sd| sd.get("adaptiveFormats"))
-            .and_then(|af| af.as_array())
-        else {
-            continue;
-        };
-
-        let mut best_url: Option<String> = None;
-        let mut best_mime: Option<String> = None;
-        let mut best_clen: Option<u64> = None;
-        let mut best_bitrate = 0u64;
-        let mut best_sample_rate = 0u64;
-        let mut best_opus_bonus = 0u8;
-
-        for fmt in formats {
-            let Some(obj) = fmt.as_object() else { continue };
-            let Some(url) = obj.get("url").and_then(|u| u.as_str()) else { continue };
-            let Some(mime_str) = obj.get("mimeType").and_then(|m| m.as_str()) else { continue };
-            let lower_mime = mime_str.to_ascii_lowercase();
-            if !lower_mime.starts_with("audio/")
-                || lower_mime.contains("ec-3")
-                || lower_mime.contains("ac-3")
-            {
-                continue;
-            }
-            #[cfg(target_os = "android")]
-            if !lower_mime.starts_with("audio/mp4") || lower_mime.contains("opus") {
-                continue;
-            }
-            let clen_val = obj
-                .get("contentLength")
-                .and_then(|v| v.as_str().and_then(|s| s.parse::<u64>().ok()).or_else(|| v.as_u64()))
-                .or_else(|| url::Url::parse(url).ok().and_then(|u| signed_content_length(&u)));
-            if clen_val.unwrap_or(0) == 0 {
-                continue;
-            }
-            let bitrate = obj
-                .get("bitrate")
-                .and_then(|b| b.as_u64())
-                .filter(|&b| b > 0)
-                .or_else(|| obj.get("averageBitrate").and_then(|b| b.as_u64()))
-                .unwrap_or(0);
-            let sample_rate = obj
-                .get("audioSampleRate")
-                .and_then(|v| v.as_str().and_then(|s| s.parse::<u64>().ok()).or_else(|| v.as_u64()))
-                .unwrap_or(0);
-            let opus_bonus = u8::from(lower_mime.contains("opus"));
-            let is_better = bitrate > best_bitrate
-                || (bitrate == best_bitrate && sample_rate > best_sample_rate)
-                || (bitrate == best_bitrate && sample_rate == best_sample_rate && opus_bonus > best_opus_bonus);
-            if best_url.is_none() || is_better {
-                best_url = Some(url.to_string());
-                best_mime = Some(
-                    mime_str
-                        .split(';')
-                        .next()
-                        .unwrap_or("audio/mp4")
-                        .trim()
-                        .to_string(),
-                );
-                best_clen = clen_val;
-                best_bitrate = bitrate;
-                best_sample_rate = sample_rate;
-                best_opus_bonus = opus_bonus;
-            }
-        }
-
-        if let Some(url) = best_url {
-            eprintln!(
-                "[internal][tauri][info] resolve_direct_youtube_audio_stream candidate video_id={} client={}",
-                video_id, attempt_name
-            );
-            results.push((
-                url,
-                best_mime.unwrap_or_else(|| "audio/mp4".to_string()),
-                best_clen,
-            ));
+        if let Some(c) = tv_cand {
+            results.push(c);
         }
     }
 
@@ -6486,6 +6543,161 @@ static ANDROID_CONTEXT_INITIALIZED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(target_os = "android")]
+static ANDROID_MAIN_ACTIVITY_CLASS: OnceLock<jni::objects::GlobalRef> = OnceLock::new();
+
+#[cfg(target_os = "android")]
+static ANDROID_MEDIA_SERVICE_CLASS: OnceLock<jni::objects::GlobalRef> = OnceLock::new();
+
+#[cfg(target_os = "android")]
+pub(crate) fn android_clear_exception(env: &mut jni::JNIEnv<'_>) {
+    if matches!(env.exception_check(), Ok(true)) {
+        let _ = env.exception_clear();
+    }
+}
+
+#[cfg(target_os = "android")]
+fn load_app_class_from_context<'a>(
+    env: &mut jni::JNIEnv<'a>,
+    context: &jni::objects::JObject<'_>,
+    dotted_name: &str,
+    slash_name: &str,
+) -> Option<jni::objects::GlobalRef> {
+    if let Ok(cls) = env.find_class(slash_name) {
+        if let Ok(global) = env.new_global_ref(cls) {
+            return Some(global);
+        }
+    }
+    android_clear_exception(env);
+
+    // Native pthreads attach with the system BootClassLoader; fall back to the
+    // Application's PathClassLoader via Context.getClassLoader().loadClass(...).
+    if !context.is_null() {
+        if let Ok(loader) = env
+            .call_method(context, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])
+            .and_then(|v| v.l())
+        {
+            if let Ok(jname) = env.new_string(dotted_name) {
+                if let Ok(loaded) = env
+                    .call_method(
+                        &loader,
+                        "loadClass",
+                        "(Ljava/lang/String;)Ljava/lang/Class;",
+                        &[jni::objects::JValue::Object(&jname)],
+                    )
+                    .and_then(|v| v.l())
+                {
+                    if let Ok(global) = env.new_global_ref(loaded) {
+                        return Some(global);
+                    }
+                }
+            }
+        }
+    }
+    android_clear_exception(env);
+    None
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn android_cache_classes(
+    env: &mut jni::JNIEnv<'_>,
+    context: &jni::objects::JObject<'_>,
+) {
+    if ANDROID_MAIN_ACTIVITY_CLASS.get().is_none() {
+        if let Some(cls) = load_app_class_from_context(
+            env,
+            context,
+            "com.neno.desktop.MainActivity",
+            "com/neno/desktop/MainActivity",
+        ) {
+            let _ = ANDROID_MAIN_ACTIVITY_CLASS.set(cls);
+        }
+    }
+    if ANDROID_MEDIA_SERVICE_CLASS.get().is_none() {
+        if let Some(cls) = load_app_class_from_context(
+            env,
+            context,
+            "com.neno.desktop.MediaPlaybackService",
+            "com/neno/desktop/MediaPlaybackService",
+        ) {
+            let _ = ANDROID_MEDIA_SERVICE_CLASS.set(cls);
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn android_main_activity_class() -> Option<&'static jni::objects::GlobalRef> {
+    ANDROID_MAIN_ACTIVITY_CLASS.get()
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn android_media_service_class() -> Option<&'static jni::objects::GlobalRef> {
+    ANDROID_MEDIA_SERVICE_CLASS.get()
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn android_output_sample_rate() -> Option<u32> {
+    let ctx = ndk_context::android_context();
+    let vm_ptr = ctx.vm();
+    let context_ptr = ctx.context();
+    if vm_ptr.is_null() || context_ptr.is_null() {
+        return None;
+    }
+    let vm = unsafe { jni::JavaVM::from_raw(vm_ptr as *mut jni::sys::JavaVM) }.ok()?;
+    let mut env = vm.attach_current_thread().ok()?;
+    let result = env
+        .with_local_frame(16, |env| -> jni::errors::Result<Option<u32>> {
+            let context_obj =
+                unsafe { jni::objects::JObject::from_raw(context_ptr as jni::sys::jobject) };
+            let service_name = env.new_string("audio")?;
+            let audio_mgr = env
+                .call_method(
+                    &context_obj,
+                    "getSystemService",
+                    "(Ljava/lang/String;)Ljava/lang/Object;",
+                    &[jni::objects::JValue::Object(&service_name)],
+                )?
+                .l();
+            std::mem::forget(context_obj);
+            let Ok(audio_mgr) = audio_mgr else {
+                android_clear_exception(env);
+                return Ok(None);
+            };
+            if audio_mgr.is_null() {
+                return Ok(None);
+            }
+            let prop_name = env.new_string("android.media.property.OUTPUT_SAMPLE_RATE")?;
+            let rate_obj = env
+                .call_method(
+                    &audio_mgr,
+                    "getProperty",
+                    "(Ljava/lang/String;)Ljava/lang/String;",
+                    &[jni::objects::JValue::Object(&prop_name)],
+                )
+                .and_then(|v| v.l());
+            let Ok(rate_obj) = rate_obj else {
+                android_clear_exception(env);
+                return Ok(None);
+            };
+            if rate_obj.is_null() {
+                return Ok(None);
+            }
+            let jstr = jni::objects::JString::from(rate_obj);
+            let parsed = env
+                .get_string(&jstr)
+                .ok()
+                .and_then(|s| s.to_string_lossy().trim().parse::<u32>().ok())
+                .filter(|&r| (44_100..=192_000).contains(&r));
+            Ok(parsed)
+        })
+        .unwrap_or_else(|_| {
+            android_clear_exception(&mut env);
+            None
+        });
+    android_clear_exception(&mut env);
+    result
+}
+
+#[cfg(target_os = "android")]
 pub fn ensure_android_context_initialized(
     vm_ptr: *mut std::ffi::c_void,
     context_ptr: *mut std::ffi::c_void,
@@ -6507,6 +6719,7 @@ pub extern "C" fn Java_com_neno_desktop_MainActivity_initAndroidContext(
     _class: jni::objects::JClass,
     context: jni::objects::JObject,
 ) {
+    android_cache_classes(&mut env, &context);
     if let Ok(vm) = env.get_java_vm() {
         let vm_ptr = vm.get_java_vm_pointer() as *mut std::ffi::c_void;
         if let Ok(global_context) = env.new_global_ref(context) {
@@ -6515,6 +6728,29 @@ pub extern "C" fn Java_com_neno_desktop_MainActivity_initAndroidContext(
             ensure_android_context_initialized(vm_ptr, context_ptr);
         }
     }
+    android_clear_exception(&mut env);
+}
+
+#[cfg(target_os = "android")]
+fn handle_jni_media_command(
+    env: &mut jni::JNIEnv<'_>,
+    command: &jni::objects::JString<'_>,
+) -> jni::sys::jboolean {
+    let Ok(cmd_jstr) = env.get_string(command) else {
+        android_clear_exception(env);
+        return 0;
+    };
+    let cmd = cmd_jstr.to_string_lossy().into_owned();
+    let Some(app) = APP_HANDLE.get() else {
+        android_clear_exception(env);
+        return 0;
+    };
+    let handled = tauri::async_runtime::block_on(background_queue::handle_native_media_command(
+        app,
+        &cmd,
+    ));
+    android_clear_exception(env);
+    if handled { 1 } else { 0 }
 }
 
 #[cfg(target_os = "android")]
@@ -6524,18 +6760,36 @@ pub extern "C" fn Java_com_neno_desktop_MainActivity_nativeMediaCommand(
     _class: jni::objects::JClass,
     command: jni::objects::JString,
 ) -> jni::sys::jboolean {
-    let Ok(cmd_jstr) = env.get_string(&command) else {
-        return 0;
-    };
-    let cmd = cmd_jstr.to_string_lossy().into_owned();
-    let Some(app) = APP_HANDLE.get() else {
-        return 0;
-    };
-    let handled = tauri::async_runtime::block_on(background_queue::handle_native_media_command(
-        app,
-        &cmd,
-    ));
-    if handled { 1 } else { 0 }
+    handle_jni_media_command(&mut env, &command)
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "C" fn Java_com_neno_desktop_MediaPlaybackService_initAndroidContext(
+    mut env: jni::JNIEnv,
+    _class: jni::objects::JClass,
+    context: jni::objects::JObject,
+) {
+    android_cache_classes(&mut env, &context);
+    if let Ok(vm) = env.get_java_vm() {
+        let vm_ptr = vm.get_java_vm_pointer() as *mut std::ffi::c_void;
+        if let Ok(global_context) = env.new_global_ref(context) {
+            let context_ptr = global_context.as_raw() as *mut std::ffi::c_void;
+            std::mem::forget(global_context);
+            ensure_android_context_initialized(vm_ptr, context_ptr);
+        }
+    }
+    android_clear_exception(&mut env);
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "C" fn Java_com_neno_desktop_MediaPlaybackService_nativeMediaCommand(
+    mut env: jni::JNIEnv,
+    _class: jni::objects::JClass,
+    command: jni::objects::JString,
+) -> jni::sys::jboolean {
+    handle_jni_media_command(&mut env, &command)
 }
 
 #[cfg(target_os = "android")]
@@ -6545,6 +6799,7 @@ pub extern "C" fn Java_com_zuno_desktop_MainActivity_initAndroidContext(
     _class: jni::objects::JClass,
     context: jni::objects::JObject,
 ) {
+    android_cache_classes(&mut env, &context);
     if let Ok(vm) = env.get_java_vm() {
         let vm_ptr = vm.get_java_vm_pointer() as *mut std::ffi::c_void;
         if let Ok(global_context) = env.new_global_ref(context) {
@@ -6553,6 +6808,7 @@ pub extern "C" fn Java_com_zuno_desktop_MainActivity_initAndroidContext(
             ensure_android_context_initialized(vm_ptr, context_ptr);
         }
     }
+    android_clear_exception(&mut env);
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -6642,7 +6898,8 @@ pub fn run() {
                 use tauri::Manager;
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.with_webview(|webview| {
-                        webview.jni_handle().exec(|env, context, _webview| {
+                        webview.jni_handle().exec(|mut env, context, _webview| {
+                            crate::android_cache_classes(&mut env, &context);
                             if let Ok(vm) = env.get_java_vm() {
                                 let vm_ptr = vm.get_java_vm_pointer() as *mut std::ffi::c_void;
                                 let context_ptr = context.as_raw() as *mut std::ffi::c_void;

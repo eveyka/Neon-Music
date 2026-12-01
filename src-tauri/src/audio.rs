@@ -611,6 +611,28 @@ fn open_default_sink_with_retry() -> Result<MixerDeviceSink, String> {
     // This allows Android / OS audio routing to finish transitioning (e.g. bluetooth disconnect/connect, call ends)
     for attempt in 0..5 {
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(target_os = "android")]
+            {
+                use rodio::cpal::traits::HostTrait;
+                let target_rate = std::num::NonZero::new(
+                    crate::android_output_sample_rate().unwrap_or(48_000),
+                )
+                .expect("sample rate non-zero");
+                let stereo = std::num::NonZero::new(2).expect("channels non-zero");
+                if let Some(device) = rodio::cpal::default_host().default_output_device() {
+                    if let Ok(builder) = DeviceSinkBuilder::from_device(device) {
+                        if let Ok(stream) = builder
+                            .with_sample_rate(target_rate)
+                            .with_channels(stereo)
+                            .with_sample_format(rodio::cpal::SampleFormat::F32)
+                            .with_buffer_size(rodio::cpal::BufferSize::Fixed(4096))
+                            .open_stream()
+                        {
+                            return Ok(stream);
+                        }
+                    }
+                }
+            }
             DeviceSinkBuilder::open_default_sink()
         }));
         match res {
@@ -1289,28 +1311,52 @@ fn notify_android_media_command(command: &str) {
             Ok(v) => v,
             Err(_) => return,
         };
-        if let Ok(mut env) = vm.attach_current_thread_permanently() {
-            if let Ok(main_activity_class) = env.find_class("com/neno/desktop/MainActivity") {
-                if let Ok(instance_val) = env.get_static_field(
-                    &main_activity_class,
-                    "instance",
-                    "Lcom/neno/desktop/MainActivity;",
-                ) {
-                    if let Ok(instance_obj) = instance_val.l() {
-                        if !instance_obj.is_null() {
-                            if let Ok(cmd_str) = env.new_string(command) {
-                                let _ = env.call_method(
-                                    &instance_obj,
-                                    "dispatchMediaControl",
-                                    "(Ljava/lang/String;)V",
-                                    &[(&cmd_str).into()],
-                                );
-                            }
+        let Ok(mut env) = vm.attach_current_thread() else {
+            return;
+        };
+        let _ = env.with_local_frame(16, |env| -> jni::errors::Result<()> {
+            if !ctx.context().is_null() {
+                let context_obj =
+                    jni::objects::JObject::from_raw(ctx.context() as jni::sys::jobject);
+                crate::android_cache_classes(env, &context_obj);
+                std::mem::forget(context_obj);
+            }
+            let Some(cls_ref) = crate::android_main_activity_class() else {
+                return Ok(());
+            };
+            let main_activity_class = jni::objects::JClass::from_raw(cls_ref.as_raw());
+            let inst_res = env.get_static_field(
+                &main_activity_class,
+                "instance",
+                "Lcom/neno/desktop/MainActivity;",
+            );
+            std::mem::forget(main_activity_class);
+            match inst_res.and_then(|v| v.l()) {
+                Ok(instance_obj) if !instance_obj.is_null() => {
+                    if let Ok(cmd_str) = env.new_string(command) {
+                        if env
+                            .call_method(
+                                &instance_obj,
+                                "dispatchMediaControl",
+                                "(Ljava/lang/String;)V",
+                                &[(&cmd_str).into()],
+                            )
+                            .is_err()
+                        {
+                            crate::android_clear_exception(env);
                         }
+                    } else {
+                        crate::android_clear_exception(env);
                     }
                 }
+                Ok(_) => {}
+                Err(_) => {
+                    crate::android_clear_exception(env);
+                }
             }
-        }
+            Ok(())
+        });
+        crate::android_clear_exception(&mut env);
     }
 }
 

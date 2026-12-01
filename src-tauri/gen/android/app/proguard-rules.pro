@@ -1,10 +1,13 @@
 # R8 optimization & keep rules for Neon Music Android App
 -keepattributes Exceptions,InnerClasses,Signature,Deprecated,*Annotation*,EnclosingMethod,JavascriptInterface
 
-# Keep essential Android component entry points (Manifest targets)
--keep public class com.neno.desktop.MainActivity extends android.app.Activity
--keep public class com.neno.desktop.MediaPlaybackService extends android.app.Service
--keep public class com.neno.desktop.TauriActivity
+# Keep essential Android component entry points, companions, and native-invoked methods/fields
+-keep public class com.neno.desktop.MainActivity extends android.app.Activity { *; }
+-keep class com.neno.desktop.MainActivity$Companion { *; }
+-keep public class com.neno.desktop.MediaPlaybackService extends android.app.Service { *; }
+-keep class com.neno.desktop.MediaPlaybackService$Companion { *; }
+-keep public class com.neno.desktop.TauriActivity { *; }
+-keep class com.neno.desktop.Rust { *; }
 
 # Keep all Tauri runtime classes and native bridge plugins
 -keep class app.tauri.** { *; }

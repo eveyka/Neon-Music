@@ -733,7 +733,7 @@ export class PlayerController {
         }, warmDelay);
       }
       this.scheduleRustQueueSync(true);
-      this.scheduleUpcomingQueueBuffer();
+      this.scheduleUpcomingQueueBuffer(true);
 
       return true;
     } catch (error) {
@@ -934,6 +934,7 @@ export class PlayerController {
   setPlaybackOrderMode(mode: PlaybackOrderMode): void {
     this.playbackOrderMode = mode;
     this.setState({ playbackOrderMode: mode });
+    this.scheduleRustQueueSync(false);
   }
 
   isShuffleEnabled(): boolean {
@@ -968,6 +969,7 @@ export class PlayerController {
       isPlaylistMode: this.isPlaylistMode,
     });
     this.setState({ shuffleEnabled: enabled });
+    this.scheduleRustQueueSync(false);
   }
 
   toggleShuffle(): void {
@@ -994,6 +996,8 @@ export class PlayerController {
     this.queue.add(track);
     this.emit();
     this.warmNextTrack();
+    this.scheduleRustQueueSync(false);
+    this.scheduleUpcomingQueueBuffer();
     logInternalInfo("PlayerController.addToQueue", {
       trackId: track.id,
       title: track.title,
@@ -1004,6 +1008,8 @@ export class PlayerController {
     this.queue.playNext(track);
     this.emit();
     this.warmNextTrack();
+    this.scheduleRustQueueSync(false);
+    this.scheduleUpcomingQueueBuffer();
     logInternalInfo("PlayerController.playNext", {
       trackId: track.id,
       title: track.title,
@@ -1013,6 +1019,7 @@ export class PlayerController {
   removeFromQueueAt(index: number): void {
     this.queue.removeAt(index);
     this.emit();
+    this.scheduleRustQueueSync(false);
     logInternalInfo("PlayerController.removeFromQueueAt", { index });
   }
 
@@ -1101,6 +1108,7 @@ export class PlayerController {
     if (tracks.length === 0) return;
     this.queue.addMany(tracks);
     this.emit();
+    this.scheduleRustQueueSync(false);
     logInternalInfo("PlayerController.addTracksToQueue", { count: tracks.length });
   }
 
@@ -1110,6 +1118,7 @@ export class PlayerController {
     // Clicking the marked song again clears it, so one control both sets and unsets.
     this.stopAfterTrack = next === this.stopAfterTrack ? null : next;
     this.emit();
+    this.scheduleRustQueueSync(false);
     logInternalInfo("PlayerController.setStopAfterQueueIndex", {
       index,
       armed: Boolean(this.stopAfterTrack),
@@ -1130,6 +1139,8 @@ export class PlayerController {
     this.isPlaylistMode = false;
     this.autoplayEnabled = true;
     this.emit();
+    this.scheduleRustQueueSync(true);
+    this.scheduleUpcomingQueueBuffer(true);
     logInternalInfo("PlayerController.generateQueueAfter", {
       seedTrackId: seed.id,
       count: recommendations.length,
@@ -1141,6 +1152,8 @@ export class PlayerController {
   shuffleUpcomingQueue(): void {
     this.queue.shuffleRemaining(this.queue.queuedManually);
     this.emit();
+    this.scheduleRustQueueSync(true);
+    this.scheduleUpcomingQueueBuffer(true);
     logInternalInfo("PlayerController.shuffleUpcomingQueue");
   }
 
@@ -1148,18 +1161,22 @@ export class PlayerController {
   shuffleEntirePlaylist(): void {
     this.queue.shuffleAll(this.queue.queuedManually);
     this.emit();
+    this.scheduleRustQueueSync(true);
+    this.scheduleUpcomingQueueBuffer(true);
     logInternalInfo("PlayerController.shuffleEntirePlaylist");
   }
 
   clearUpcomingQueue(): void {
     this.queue.clearUpcoming();
     this.emit();
+    this.scheduleRustQueueSync(false);
     logInternalInfo("PlayerController.clearUpcomingQueue");
   }
 
   moveQueueTrack(sourceIndex: number, targetIndex: number, insertAfter: boolean): void {
     this.queue.move(sourceIndex, targetIndex, insertAfter);
     this.emit();
+    this.scheduleRustQueueSync(false);
     logInternalInfo("PlayerController.moveQueueTrack", {
       sourceIndex,
       targetIndex,
@@ -1893,7 +1910,7 @@ export class PlayerController {
     // Warm the newly added next track and push upcoming tracks to Rust immediately
     this.warmNextTrack();
     this.scheduleRustQueueSync(true);
-    this.scheduleUpcomingQueueBuffer();
+    this.scheduleUpcomingQueueBuffer(true);
   }
 
   private async refreshRestoredTrackMetadata(track: Track, restoreRequestId: number): Promise<void> {
@@ -2970,7 +2987,7 @@ export class PlayerController {
     }).catch(() => {});
   }
 
-  private scheduleUpcomingQueueBuffer(): void {
+  private scheduleUpcomingQueueBuffer(forceRestart = false): void {
     if (
       !this.isTabActive ||
       !inTauriRuntime() ||
@@ -2980,7 +2997,7 @@ export class PlayerController {
     ) {
       return;
     }
-    if (this.bufferResolveInFlight) return;
+    if (this.bufferResolveInFlight && !forceRestart) return;
     const runId = ++this.bufferResolveRunId;
     const getStreamData = this.dataSource.getStreamData.bind(this.dataSource);
     this.bufferResolveInFlight = true;
@@ -3630,7 +3647,7 @@ export class PlayerController {
         await this.playLoadedTrack();
       }
       this.scheduleRustQueueSync(true);
-      this.scheduleUpcomingQueueBuffer();
+      this.scheduleUpcomingQueueBuffer(true);
       this.emit();
     } catch (error) {
       if (this.state.currentTrack?.id !== trackId || this.backgroundVideoAudioTrackId !== trackId) {

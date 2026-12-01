@@ -76,5 +76,17 @@ equal(
   "audio/webm; codecs=\"opus\"",
   "Opus breaks equal-bitrate and equal-sample-rate ties",
 );
+equal(
+  selectFormatForQuality(
+    [
+      { bitrate: 140_000, audio_sample_rate: "44100", mime_type: "audio/mp4; codecs=\"mp4a.40.2\"", is_drc: true },
+      { bitrate: 130_000, audio_sample_rate: "44100", mime_type: "audio/mp4; codecs=\"mp4a.40.2\"" },
+      { bitrate: 192_000, audio_sample_rate: "44100", mime_type: "audio/mp4; codecs=\"mp4a.40.2\"", audio_track: { audio_is_default: false } },
+    ],
+    "high",
+  )?.bitrate,
+  130_000,
+  "high prefers default non-DRC audio over DRC and non-default dubs",
+);
 
 console.log("audioQuality: ok");

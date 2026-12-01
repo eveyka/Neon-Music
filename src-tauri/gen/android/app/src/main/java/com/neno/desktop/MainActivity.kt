@@ -102,6 +102,7 @@ class MainActivity : TauriActivity() {
     /** Tracks whether the WebView settings have been applied for the current WebView instance. */
     private var hasWebViewSetup = false
     private val apkDownloadExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val nativeCommandExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
     @Volatile
     private var isApkDownloadRunning = false
     @Volatile
@@ -261,7 +262,9 @@ class MainActivity : TauriActivity() {
             try {
                 val wv = resolveWebView()
                 wv?.let {
-                    it.onResume()
+                    if (isActivityResumed) {
+                        it.onResume()
+                    }
                     it.resumeTimers()
                     it.evaluateJavascript(
                         "if (typeof window.__neno_sync_background_state === 'function') { window.__neno_sync_background_state(); }",
@@ -409,44 +412,39 @@ class MainActivity : TauriActivity() {
     }
 
     fun dispatchMediaControl(command: String) {
-        runOnUiThread {
-            try {
-                Rust.start()
-                Rust.resume()
-            } catch (_: Throwable) {}
-            val supportsNativeFallback =
-                command == "next" ||
-                    command == "prev" ||
-                    command == "play" ||
-                    command == "pause" ||
-                    command == "toggle" ||
-                    command == "playPause" ||
-                    command == "audioDeviceChanged" ||
-                    command == "outputDeviceChanged" ||
-                    command.startsWith("seekTo:")
+        val supportsNativeFallback =
+            command == "next" ||
+                command == "prev" ||
+                command == "play" ||
+                command == "pause" ||
+                command == "toggle" ||
+                command == "playPause" ||
+                command == "audioDeviceChanged" ||
+                command == "outputDeviceChanged" ||
+                command.startsWith("seekTo:")
 
-            // While backgrounded / screen-off, Rust's BackgroundQueueManager owns the active
-            // track and queue natively — execute media controls in Rust directly so stale or
-            // sleeping WebView JS cannot overwrite background tracks or stall next/prev.
-            if (supportsNativeFallback && !isAppInteractiveAndForeground()) {
-                Thread {
-                    try {
-                        nativeMediaCommand(command)
-                    } catch (_: Throwable) {}
-                    backgroundKeepaliveHandler.postDelayed({ syncForegroundBackgroundState() }, 250L)
-                }.start()
-                return@runOnUiThread
+        // While backgrounded / screen-off, Rust's BackgroundQueueManager owns the active
+        // track and queue natively — execute directly on a serialized native worker thread
+        // without touching tao/WebView foreground lifecycle.
+        if (supportsNativeFallback && !isAppInteractiveAndForeground()) {
+            nativeCommandExecutor.execute {
+                try {
+                    nativeMediaCommand(command)
+                } catch (_: Throwable) {}
             }
+            return
+        }
 
+        runOnUiThread {
             var handledByJs = false
             val nativeFallbackRunnable = if (supportsNativeFallback) {
                 Runnable {
                     if (!handledByJs) {
-                        Thread {
+                        nativeCommandExecutor.execute {
                             try {
                                 nativeMediaCommand(command)
                             } catch (_: Throwable) {}
-                        }.start()
+                        }
                     }
                 }
             } else {
@@ -466,7 +464,9 @@ class MainActivity : TauriActivity() {
                 val escapedCommand = command.replace("'", "\\'")
                 val js = "(function(){ if (window.__neno_media_command) { window.__neno_media_command('$escapedCommand'); return 'ok'; } if (window.__zuno_media_command) { window.__zuno_media_command('$escapedCommand'); return 'ok'; } window.dispatchEvent(new CustomEvent('com.neno.desktop.MEDIA_CONTROL', { detail: { command: '$escapedCommand' } })); return 'ev'; })()"
                 try {
-                    it.onResume()
+                    if (isActivityResumed) {
+                        it.onResume()
+                    }
                     it.resumeTimers()
                     it.evaluateJavascript(js) { result ->
                         if (result == "\"ok\"") {
