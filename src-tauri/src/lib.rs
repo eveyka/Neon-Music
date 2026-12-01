@@ -5290,9 +5290,9 @@ fn native_audio_set_output_device(
 }
 
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
-pub(crate) async fn resolve_direct_youtube_audio_stream(
+pub(crate) async fn resolve_direct_youtube_audio_candidates(
     video_id: &str,
-) -> Result<(String, String, Option<u64>), CommandError> {
+) -> Result<Vec<(String, String, Option<u64>)>, CommandError> {
     let client = shared_proxy_client()?;
     let attempts = [
         ("YouTube ANDROID_VR", YOUTUBE_PLAYER_API_URL, create_android_vr_context(), "28"),
@@ -5300,6 +5300,7 @@ pub(crate) async fn resolve_direct_youtube_audio_stream(
         ("YouTube ANDROID", YOUTUBE_PLAYER_API_URL, create_android_context(), "3"),
         ("YouTube TV", YOUTUBE_PLAYER_API_URL, create_tv_context(), "7"),
     ];
+    let mut results = Vec::new();
 
     for (attempt_name, api_url, context, client_name) in attempts {
         let client_version = context
@@ -5384,6 +5385,13 @@ pub(crate) async fn resolve_direct_youtube_audio_stream(
             if !lower_mime.starts_with("audio/mp4") || lower_mime.contains("opus") {
                 continue;
             }
+            let clen_val = obj
+                .get("contentLength")
+                .and_then(|v| v.as_str().and_then(|s| s.parse::<u64>().ok()).or_else(|| v.as_u64()))
+                .or_else(|| url::Url::parse(url).ok().and_then(|u| signed_content_length(&u)));
+            if clen_val.unwrap_or(0) == 0 {
+                continue;
+            }
             let bitrate = obj
                 .get("bitrate")
                 .and_then(|b| b.as_u64())
@@ -5408,9 +5416,7 @@ pub(crate) async fn resolve_direct_youtube_audio_stream(
                         .trim()
                         .to_string(),
                 );
-                best_clen = obj
-                    .get("contentLength")
-                    .and_then(|v| v.as_str().and_then(|s| s.parse::<u64>().ok()).or_else(|| v.as_u64()));
+                best_clen = clen_val;
                 best_bitrate = bitrate;
                 best_sample_rate = sample_rate;
                 best_opus_bonus = opus_bonus;
@@ -5419,10 +5425,10 @@ pub(crate) async fn resolve_direct_youtube_audio_stream(
 
         if let Some(url) = best_url {
             eprintln!(
-                "[internal][tauri][info] resolve_direct_youtube_audio_stream success video_id={} client={}",
+                "[internal][tauri][info] resolve_direct_youtube_audio_stream candidate video_id={} client={}",
                 video_id, attempt_name
             );
-            return Ok((
+            results.push((
                 url,
                 best_mime.unwrap_or_else(|| "audio/mp4".to_string()),
                 best_clen,
@@ -5430,7 +5436,22 @@ pub(crate) async fn resolve_direct_youtube_audio_stream(
         }
     }
 
-    Err(cache_error("no direct YouTube audio stream available"))
+    if results.is_empty() {
+        Err(cache_error("no direct YouTube audio stream available"))
+    } else {
+        Ok(results)
+    }
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) async fn resolve_direct_youtube_audio_stream(
+    video_id: &str,
+) -> Result<(String, String, Option<u64>), CommandError> {
+    resolve_direct_youtube_audio_candidates(video_id)
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(|| cache_error("no direct YouTube audio stream available"))
 }
 
 fn parse_clock_duration_sec(text: &str) -> f64 {

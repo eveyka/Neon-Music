@@ -1,5 +1,5 @@
 import { useEffect, useRef, memo } from "react";
-import { motion, AnimatePresence } from "motion/react";
+import { motion } from "motion/react";
 import { cn } from "@/lib/utils";
 import {
   HeartActiveIcon,
@@ -192,65 +192,59 @@ export function MobilePlayerBarInner({ onOpenNowPlaying, className }: MobilePlay
   };
 
   return (
-    <AnimatePresence>
-      <motion.div
-        initial={{ y: 24, opacity: 0 }}
-        animate={{ y: 0, opacity: 1 }}
-        exit={{ y: 24, opacity: 0 }}
-        transition={{ duration: 0.2, ease: [0.32, 0.72, 0, 1] }}
-        onClick={onOpenNowPlaying}
-        onTouchStart={handleTouchStart}
-        onTouchEnd={handleTouchEnd}
-        className={cn(
-          "relative flex w-full flex-col overflow-hidden rounded-2xl",
-          "bg-[#141417]/80 backdrop-blur-2xl backdrop-saturate-150 border border-white/15",
-          "shadow-[0_12px_36px_rgba(0,0,0,0.8),inset_0_1px_0_0_rgba(255,255,255,0.2)]",
-          "cursor-pointer select-none active:scale-[0.985] transition-transform duration-100 ease-out",
-          className,
-        )}
-      >
-        {/* Dynamic Ambient Artwork Glow for Glass Refraction */}
-        {currentTrack.artworkUrl && (
-          <div
-            className="absolute -inset-2 -z-10 bg-cover bg-center blur-2xl opacity-35 scale-125 pointer-events-none"
-            style={{ backgroundImage: `url("${currentTrack.artworkUrl}")` }}
+    <motion.div
+      initial={{ y: 20, opacity: 0 }}
+      animate={{ y: 0, opacity: 1 }}
+      transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+      onClick={onOpenNowPlaying}
+      onTouchStart={handleTouchStart}
+      onTouchEnd={handleTouchEnd}
+      className={cn(
+        "relative flex w-full flex-col overflow-hidden rounded-2xl transform-gpu [contain:layout_style_paint]",
+        "bg-[#16161b]/95 border border-white/[0.14]",
+        "shadow-[0_12px_32px_rgba(0,0,0,0.75),inset_0_1px_0_0_rgba(255,255,255,0.16)]",
+        "cursor-pointer select-none active:scale-[0.985] transition-transform duration-100 ease-out",
+        className,
+      )}
+    >
+      {/* Lightweight ambient tint (no expensive live blur filter over page scroll) */}
+      <div className="absolute inset-0 -z-10 bg-gradient-to-r from-white/[0.06] via-transparent to-primary/[0.08] pointer-events-none" />
+      {/* Specular Top Shine */}
+      <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/25 to-transparent pointer-events-none" />
+
+      {/* Top Progress Line */}
+      <MiniPlayerProgress trackId={currentTrack.id} isPlaying={isPlaying} />
+
+      {/* Structured Content Row */}
+      <div className="flex items-center gap-3 px-2.5 py-1.5">
+        {/* Track Artwork / Live Mini Video Thumbnail */}
+        <div
+          className={cn(
+            "relative h-11 shrink-0 overflow-hidden rounded-xl shadow-md border border-white/15 bg-black transition-[width] duration-200",
+            showMiniVideo ? "w-[72px]" : "w-11",
+          )}
+        >
+          <TrackArtwork
+            artworkUrl={currentTrack.artworkUrl}
+            size={48}
+            loading="eager"
+            className="size-full object-cover"
           />
-        )}
-        {/* Specular Top Shine */}
-        <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/30 to-transparent pointer-events-none" />
-
-        {/* Top Progress Line */}
-        <MiniPlayerProgress trackId={currentTrack.id} isPlaying={isPlaying} />
-
-        {/* Structured Content Row */}
-        <div className="flex items-center gap-3 px-2.5 py-1.5">
-          {/* Track Artwork / Live Mini Video Thumbnail */}
-          <div
-            className={cn(
-              "relative h-11 shrink-0 overflow-hidden rounded-xl shadow-md border border-white/15 bg-black transition-[width] duration-200",
-              showMiniVideo ? "w-[72px]" : "w-11",
-            )}
-          >
-            <TrackArtwork
-              artworkUrl={currentTrack.artworkUrl}
-              size={48}
-              className="size-full object-cover"
+          {showMiniVideo && (
+            <div
+              ref={miniVideoHostRef}
+              className={cn(
+                "absolute inset-0 size-full transition-opacity duration-200",
+                videoSession.videoFrameReady ? "opacity-100" : "opacity-0",
+              )}
             />
-            {showMiniVideo && (
-              <div
-                ref={miniVideoHostRef}
-                className={cn(
-                  "absolute inset-0 size-full transition-opacity duration-200",
-                  videoSession.videoFrameReady ? "opacity-100" : "opacity-0",
-                )}
-              />
-            )}
-            {isLoading && (
-              <div className="absolute inset-0 bg-black/50 backdrop-blur-[1px] flex items-center justify-center">
-                <SpinnerSteps size={18} className="text-primary" />
-              </div>
-            )}
-          </div>
+          )}
+          {isLoading && (
+            <div className="absolute inset-0 bg-black/55 flex items-center justify-center">
+              <SpinnerSteps size={18} className="text-primary" />
+            </div>
+          )}
+        </div>
 
           {/* Title & Artist - Cleanly Structured */}
           <div className="flex min-w-0 flex-1 flex-col justify-center overflow-hidden">
@@ -312,7 +306,6 @@ export function MobilePlayerBarInner({ onOpenNowPlaying, className }: MobilePlay
           </div>
         </div>
       </motion.div>
-    </AnimatePresence>
   );
 }
 

@@ -441,26 +441,19 @@ export function HomePage({
   }, [ytmHomeFeed]);
 
   const remainingOtherShelves = useMemo(() => {
-    const list = orderedShelves.filter(
+    // Keep authentic YouTube Music FEmusic_home shelf order intact, skipping only the
+    // duplicate Daily Discover shelf when DailyDiscover section is already shown.
+    return orderedShelves.filter(
       (s) =>
         s !== trendingCommunityShelf &&
-        !s.title.toLowerCase().includes("discover") &&
-        !s.title.includes("डिस्कवर") &&
-        !s.title.includes("खोज"),
+        !(
+          showMadeForYou &&
+          (s.title.toLowerCase().includes("discover") ||
+            s.title.includes("डिस्कवर") ||
+            s.title.includes("खोज"))
+        ),
     );
-
-    const getShelfPriority = (title: string): number => {
-      const t = title.toLowerCase();
-      if (t.includes("album") || t.includes("एल्बम")) return 1;
-      if (t.includes("playlist") || t.includes("प्लेलिस्ट")) return 2;
-      if (t.includes("mixed") || t.includes("mixes") || t.includes("मिक्स") || t.includes("supermix")) return 3;
-      if (t.includes("artist") || t.includes("कलाकार")) return 4;
-      if (t.includes("hit") || t.includes("hitlist") || t.includes("सुपरहिट")) return 5;
-      return 10;
-    };
-
-    return [...list].sort((a, b) => getShelfPriority(a.title) - getShelfPriority(b.title));
-  }, [orderedShelves, trendingCommunityShelf]);
+  }, [orderedShelves, trendingCommunityShelf, showMadeForYou]);
 
   const dailyDiscoverTracks = useMemo(() => {
     // 1. Prioritize authentic YouTube Music "Your Daily Discover" / "Discover Mix" shelf
@@ -489,8 +482,8 @@ export function HomePage({
 
   useEffect(() => {
     if (!showYtmHomeFeed) return;
-    if (libraryState.status !== "ready") return;
-    const accountKey = libraryState.library?.account?.name ?? "authenticated";
+    if (libraryState.status !== "ready" && libraryState.status !== "signed-out") return;
+    const accountKey = libraryState.library?.account?.name ?? (libraryState.status === "signed-out" ? "signed-out" : "authenticated");
     const needsConfirmedSync =
       Boolean(libraryState.sessionConfirmedAt) && syncedConfirmedAccountRef.current !== accountKey;
 
@@ -703,7 +696,7 @@ export function HomePage({
     setLoadingMoodId(null);
 
     const fetchHomeFeed = async () => {
-      if (!showYtmHomeFeed || libraryState.status !== "ready") {
+      if (!showYtmHomeFeed || (libraryState.status !== "ready" && libraryState.status !== "signed-out")) {
         setIsLoadingHomeFeed(false);
         return;
       }
@@ -1202,7 +1195,9 @@ export function HomePage({
       )}
 
       {/* ── 2. Speed dial ─────────────────────────────────────────────────── */}
-      {libraryState.status === "ready" && !loadingMoodId && (speedDialItems.length > 0 || isLoadingHomeFeed) && (
+      {(libraryState.status === "ready" || libraryState.status === "signed-out") &&
+        !loadingMoodId &&
+        (speedDialItems.length > 0 || isLoadingHomeFeed) && (
         <SpeedDialSection
           items={speedDialItems}
           account={libraryState.library?.account}
@@ -1222,7 +1217,9 @@ export function HomePage({
       {showMadeForYou && !loadingMoodId && dailyDiscoverSection}
 
       {/* ── 5. Trending community Playlist ────────────────────────────────── */}
-      {showYtmHomeFeed && libraryState.status === "ready" && !loadingMoodId && (
+      {showYtmHomeFeed &&
+        (libraryState.status === "ready" || libraryState.status === "signed-out") &&
+        !loadingMoodId && (
         trendingCommunityShelf ? (
           <div className="flex flex-col gap-2.5">
             <BrowseShelves
@@ -1232,6 +1229,7 @@ export function HomePage({
               onOpenAlbum={onOpenAlbum ?? NOOP}
               onOpenArtist={onOpenArtist ?? NOOP}
               onOpenPlaylist={onOpenPlaylist ?? NOOP}
+              onFollowLink={(link) => void handleMoodSelect(link.title, link)}
             />
           </div>
         ) : isLoadingHomeFeed ? (
@@ -1293,7 +1291,7 @@ export function HomePage({
             {compactRecent.map((track) => (
               <div
                 key={track.id}
-                className="group/recent relative flex items-center gap-2.5 rounded-2xl border border-white/[0.08] bg-card/90 p-1.5 text-left transition-all duration-300 hover:border-white/[0.22] hover:bg-card hover:shadow-[0_4px_20px_rgba(0,0,0,0.22)] active:scale-[0.97] overflow-hidden"
+                className="group/recent relative flex items-center gap-2.5 rounded-2xl border border-white/[0.08] bg-card/90 p-1.5 text-left transition-[border-color,background-color,transform] duration-150 hover:border-white/[0.22] hover:bg-card hover:shadow-[0_4px_20px_rgba(0,0,0,0.22)] active:scale-[0.97] overflow-hidden"
               >
                 <button
                   type="button"
@@ -1328,7 +1326,7 @@ export function HomePage({
       )}
 
       {/* ── 7. Remaining Shelves (Artists, Recommended Albums, Featured Playlists, Hits) ── */}
-      {showYtmHomeFeed && libraryState.status === "ready" && !loadingMoodId && (
+      {showYtmHomeFeed && (libraryState.status === "ready" || libraryState.status === "signed-out") && !loadingMoodId && (
         remainingOtherShelves.length > 0 ? (
           <div className="flex flex-col gap-5 sm:gap-6">
             <BrowseShelves
@@ -1338,6 +1336,7 @@ export function HomePage({
               onOpenAlbum={onOpenAlbum ?? NOOP}
               onOpenArtist={onOpenArtist ?? NOOP}
               onOpenPlaylist={onOpenPlaylist ?? NOOP}
+              onFollowLink={(link) => void handleMoodSelect(link.title, link)}
             />
           </div>
         ) : isLoadingHomeFeed ? (

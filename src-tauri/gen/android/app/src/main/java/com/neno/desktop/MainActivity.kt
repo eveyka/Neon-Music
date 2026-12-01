@@ -243,6 +243,35 @@ class MainActivity : TauriActivity() {
         setupWebView()
     }
 
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        syncForegroundBackgroundState()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            syncForegroundBackgroundState()
+        }
+    }
+
+    private fun syncForegroundBackgroundState() {
+        runOnUiThread {
+            try {
+                val wv = resolveWebView()
+                wv?.let {
+                    it.onResume()
+                    it.resumeTimers()
+                    it.evaluateJavascript(
+                        "if (typeof window.__neno_sync_background_state === 'function') { window.__neno_sync_background_state(); }",
+                        null
+                    )
+                }
+            } catch (_: Throwable) {}
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
@@ -251,6 +280,7 @@ class MainActivity : TauriActivity() {
         stopBackgroundKeepalive()
         setupWebView()
         targetWebView?.resumeTimers()
+        syncForegroundBackgroundState()
 
         val pendingVersion = pendingInstallApkVersion
         pendingInstallApkVersion = null
@@ -391,7 +421,23 @@ class MainActivity : TauriActivity() {
                     command == "pause" ||
                     command == "toggle" ||
                     command == "playPause" ||
+                    command == "audioDeviceChanged" ||
+                    command == "outputDeviceChanged" ||
                     command.startsWith("seekTo:")
+
+            // While backgrounded / screen-off, Rust's BackgroundQueueManager owns the active
+            // track and queue natively — execute media controls in Rust directly so stale or
+            // sleeping WebView JS cannot overwrite background tracks or stall next/prev.
+            if (supportsNativeFallback && !isAppInteractiveAndForeground()) {
+                Thread {
+                    try {
+                        nativeMediaCommand(command)
+                    } catch (_: Throwable) {}
+                    backgroundKeepaliveHandler.postDelayed({ syncForegroundBackgroundState() }, 250L)
+                }.start()
+                return@runOnUiThread
+            }
+
             var handledByJs = false
             val nativeFallbackRunnable = if (supportsNativeFallback) {
                 Runnable {

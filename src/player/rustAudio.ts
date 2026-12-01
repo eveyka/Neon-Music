@@ -45,6 +45,7 @@ export type NativeQueueSyncPayload = {
 
 export type BackgroundPlaybackSyncState = {
   currentTrackId: string | null;
+  currentTrack?: BackgroundQueueTrackInput | null;
   isPlaying: boolean;
   advanceInFlight?: boolean;
   durationSec: number;
@@ -52,6 +53,8 @@ export type BackgroundPlaybackSyncState = {
   nativeAdvanceCount: number;
   audioGeneration: number;
   nativeAdvancedTrackIds: string[];
+  nativeAdvancedTracks?: BackgroundQueueTrackInput[];
+  upcomingTracks?: BackgroundQueueTrackInput[];
 };
 
 let positionSec = 0;

@@ -143,9 +143,10 @@ function getOrCreateKeepaliveAudio(): HTMLAudioElement | null {
       audio.setAttribute("aria-hidden", "true");
       audio.setAttribute("data-keepalive", "true");
       audio.style.display = "none";
-      // 0.001 is completely inaudible to human ears, but non-zero so OS/Chromium
-      // audio mixer registers an active media track.
-      audio.volume = 0.001;
+      // Muted so Android WebView never steals OS AudioFocus from MediaPlaybackService
+      // (unmuted <audio>.play() requests AUDIOFOCUS_GAIN, pausing native playback).
+      audio.muted = true;
+      audio.volume = 0;
       if (document.body) {
         document.body.appendChild(audio);
       } else {

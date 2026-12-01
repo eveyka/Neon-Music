@@ -1347,6 +1347,9 @@ export class PlayerController {
 
     const run = async () => {
       try {
+        if (inTauriRuntime() && usesRustAudioEngine()) {
+          await this.syncWithNativeBackgroundState().catch(() => {});
+        }
         logInternalInfo("PlayerController.handleAudioOutputDeviceChanged refreshing audio output route");
 
         const track = this.state.currentTrack;
@@ -1580,20 +1583,13 @@ export class PlayerController {
       !this.isForegroundInteractive()
     ) {
       await new Promise<void>((resolve) => {
-        globalThis.setTimeout(resolve, 250);
+        globalThis.setTimeout(resolve, 350);
       });
       const sync = await getBackgroundSyncState().catch(() => null);
       if (sync) {
-        if (
-          sync.advanceInFlight ||
-          sync.isPlaying ||
-          sync.nativeAdvanceCount > this.lastKnownNativeAdvanceCount ||
-          (sync.currentTrackId && sync.currentTrackId !== this.state.currentTrack?.id)
-        ) {
-          await this.syncWithNativeBackgroundState(sync);
-          return;
-        }
+        await this.syncWithNativeBackgroundState(sync);
       }
+      return;
     }
 
     this.handlingTrackEnd = true;
@@ -3044,6 +3040,21 @@ export class PlayerController {
     })();
   }
 
+  private toFrontendTrack(bg: BackgroundQueueTrackInput): Track {
+    const isLocal =
+      bg.trackId.startsWith("local:") ||
+      bg.trackId.includes("/") ||
+      bg.trackId.includes("\\");
+    return {
+      id: bg.trackId,
+      title: bg.title || "Unknown Track",
+      artist: bg.artist || "Unknown Artist",
+      artworkUrl: bg.artworkUrl ?? undefined,
+      durationSec: bg.durationSec > 0 ? bg.durationSec : undefined,
+      source: isLocal ? "local" : "youtube",
+    };
+  }
+
   async syncWithNativeBackgroundState(overrideState?: BackgroundPlaybackSyncState): Promise<void> {
     if (!this.isTabActive || !inTauriRuntime() || !usesRustAudioEngine()) return;
     if (this.externalClock) return;
@@ -3055,20 +3066,35 @@ export class PlayerController {
       const sync = overrideState ?? (await getBackgroundSyncState().catch(() => null));
       if (!sync || !sync.currentTrackId) return;
 
-      if (
-        sync.nativeAdvanceCount <= this.lastKnownNativeAdvanceCount &&
-        sync.currentTrackId === this.state.currentTrack?.id
-      ) {
+      const targetStatus: PlayerStatus = sync.isPlaying
+        ? "playing"
+        : sync.advanceInFlight
+          ? "loading"
+          : "paused";
+      const trackChanged = sync.currentTrackId !== this.state.currentTrack?.id;
+      const advanceBumped = sync.nativeAdvanceCount > this.lastKnownNativeAdvanceCount;
+      const statusChanged =
+        !sync.advanceInFlight &&
+        targetStatus !== this.state.status &&
+        (this.state.status === "playing" ||
+          this.state.status === "paused" ||
+          this.state.status === "loading");
+
+      if (!advanceBumped && !trackChanged && !statusChanged) {
         return;
       }
 
-      this.lastKnownNativeAdvanceCount = sync.nativeAdvanceCount;
+      const bgAdvancedMap = new Map<string, Track>();
+      for (const bg of sync.nativeAdvancedTracks ?? []) {
+        bgAdvancedMap.set(bg.trackId, this.toFrontendTrack(bg));
+      }
 
       let updatedHistory = this.state.history;
       for (const advancedId of sync.nativeAdvancedTrackIds) {
         const advancedTrack =
           this.queue.all.find((t) => t.id === advancedId) ??
-          updatedHistory.find((t) => t.id === advancedId);
+          updatedHistory.find((t) => t.id === advancedId) ??
+          bgAdvancedMap.get(advancedId);
         if (advancedTrack) {
           recordPlay(advancedTrack);
           if (updatedHistory[updatedHistory.length - 1]?.id !== advancedTrack.id) {
@@ -3077,20 +3103,46 @@ export class PlayerController {
         }
       }
 
-      const qIdx = this.queue.all.findIndex((t) => t.id === sync.currentTrackId);
-      if (qIdx >= 0) {
-        this.queue.select(qIdx);
-      }
+      const bgCurrent =
+        sync.currentTrack && sync.currentTrack.trackId === sync.currentTrackId
+          ? this.toFrontendTrack(sync.currentTrack)
+          : bgAdvancedMap.get(sync.currentTrackId);
 
+      let qIdx = this.queue.all.findIndex((t) => t.id === sync.currentTrackId);
       let track =
         (qIdx >= 0 ? this.queue.all[qIdx] : undefined) ??
         updatedHistory.find((t) => t.id === sync.currentTrackId) ??
-        (this.state.currentTrack?.id === sync.currentTrackId ? this.state.currentTrack : undefined);
+        (this.state.currentTrack?.id === sync.currentTrackId ? this.state.currentTrack : undefined) ??
+        bgCurrent;
+
       if (!track) {
         track = await this.dataSource.getTrack(sync.currentTrackId).catch(() => undefined);
       }
       if (!track) return;
 
+      // Keep JS queue synchronized with any tracks Rust's native radio discovered in background
+      // BEFORE flushing queue sync back to Rust (so we never overwrite Rust's upcoming radio tracks).
+      const toMerge: Track[] = [];
+      const existingIds = new Set(this.queue.all.map((t) => t.id));
+      if (!existingIds.has(track.id)) {
+        toMerge.push(track);
+        existingIds.add(track.id);
+      }
+      for (const up of sync.upcomingTracks ?? []) {
+        if (!existingIds.has(up.trackId)) {
+          toMerge.push(this.toFrontendTrack(up));
+          existingIds.add(up.trackId);
+        }
+      }
+      if (toMerge.length > 0) {
+        this.queue.appendAutomaticTracks(toMerge);
+        qIdx = this.queue.all.findIndex((t) => t.id === sync.currentTrackId);
+      }
+      if (qIdx >= 0) {
+        this.queue.select(qIdx);
+      }
+
+      this.lastKnownNativeAdvanceCount = sync.nativeAdvanceCount;
       this.playTrackRequestId += 1;
       this.handlingTrackEnd = false;
       this.transitioning = false;
@@ -3111,13 +3163,27 @@ export class PlayerController {
       this.setState({
         currentTrack: track,
         history: updatedHistory,
-        status: sync.isPlaying ? "playing" : "paused",
+        status: targetStatus,
         error: null,
       });
 
+      if (trackChanged && !track.artworkUrl && track.source === "youtube") {
+        const expectedTrackId = track.id;
+        void this.dataSource
+          .getTrack(expectedTrackId)
+          .then((fresh) => {
+            if (this.state.currentTrack?.id === expectedTrackId) {
+              this.setState({ currentTrack: { ...track, ...fresh } });
+            }
+          })
+          .catch(() => {});
+      }
+
       void ackBackgroundSyncState(sync.nativeAdvanceCount).catch(() => {});
-      this.warmNextTrack();
-      this.scheduleUpcomingQueueBuffer();
+      if (this.isForegroundInteractive()) {
+        this.warmNextTrack();
+        this.scheduleUpcomingQueueBuffer();
+      }
       this.scheduleRustQueueSync(true);
     };
 

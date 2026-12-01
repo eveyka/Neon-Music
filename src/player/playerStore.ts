@@ -247,19 +247,22 @@ class ActivePlayerController implements PlayerControllerActions {
 export const playerController: PlayerControllerActions = new ActivePlayerController();
 
 if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+  const triggerNativeBackgroundSync = () => {
+    void tabManager.getActivePlayer().syncWithNativeBackgroundState();
+  };
+  (window as unknown as { __neno_sync_background_state?: () => void }).__neno_sync_background_state =
+    triggerNativeBackgroundSync;
   setSyncListener((sync) => {
     void tabManager.getActivePlayer().syncWithNativeBackgroundState(sync);
   });
   if (typeof document !== "undefined") {
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) {
-        void tabManager.getActivePlayer().syncWithNativeBackgroundState();
+        triggerNativeBackgroundSync();
       }
     });
   }
-  window.addEventListener("focus", () => {
-    void tabManager.getActivePlayer().syncWithNativeBackgroundState();
-  });
+  window.addEventListener("focus", triggerNativeBackgroundSync);
 }
 
 /*

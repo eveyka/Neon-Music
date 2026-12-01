@@ -1,4 +1,4 @@
-import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { shuffleTracks } from "../../player/shuffleTracks";
 import { cn } from "@/lib/utils";
 import {
@@ -31,6 +31,7 @@ import { TrackRow } from "../components/TrackRow";
 import { TrackListSkeleton, AlbumGridSkeleton } from "../components/Skeleton";
 import { usePlaylistContextMenu } from "../components/PlaylistContextMenu";
 import { useTrackContextMenu } from "../components/TrackContextMenu";
+import { useIsMobile } from "../hooks/useIsMobile";
 
 type SelectableItem =
   | { kind: "track"; track: Track }
@@ -100,6 +101,7 @@ export function SearchResultsPage({
   onOpenArtist,
   onOpenAlbum,
   onOpenPlaylist,
+  onEditSearch,
 }: {
   query: string;
   results: SearchResults;
@@ -109,7 +111,9 @@ export function SearchResultsPage({
   onOpenArtist: (artist: Artist) => void;
   onOpenAlbum: (album: Album) => void;
   onOpenPlaylist: (playlist: Playlist) => void;
+  onEditSearch?: () => void;
 }) {
+  const isMobile = useIsMobile();
   const { openTrackMenu, openPlaylistPicker } = useTrackContextMenu();
   const { openPlaylistMenu, openAlbumMenu } = usePlaylistContextMenu();
   const [scope, setScope] = useState<SearchScope>("all");
@@ -337,35 +341,50 @@ export function SearchResultsPage({
     [isKeyboardNav, selectedIndex],
   );
 
-  const enterStyle = useCallback(
-    (index: number) =>
-      ({
-        "--search-enter-delay": `${Math.min(Math.max(index, 0), 18) * 20}ms`,
-      }) as CSSProperties,
-    [],
-  );
+  const visibleTracks = useMemo(() => {
+    if (scope === "all" && scopedResults.tracks.length > 6) {
+      return scopedResults.tracks.slice(0, 6);
+    }
+    return scopedResults.tracks;
+  }, [scope, scopedResults.tracks]);
 
   return (
-    <div className="flex flex-col gap-5 sm:gap-6 pb-44 md:pb-16 px-3 sm:px-4">
-      {/* ── Search Header & Scope Tabs ── */}
-      <header className="flex flex-col gap-3 pt-1 rounded-2xl bg-card/40 border border-border/30 p-3.5 sm:p-4">
-        <div className="flex flex-col gap-1">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-              Search Results
-            </span>
-            {!isLoading && totalResultsCount > 0 && (
-              <span className="rounded-full bg-primary/15 px-2.5 py-0.5 text-[11px] font-bold tabular-nums text-primary">
-                {totalResultsCount} found
+    <div className="flex flex-col gap-4 sm:gap-5 pb-44 md:pb-16 px-0.5 sm:px-4">
+      {/* ── Compact YouTube Music Search Header & Scope Chips ── */}
+      <header className="flex flex-col gap-2.5 pt-0.5">
+        <div className="flex items-center gap-2">
+          {onEditSearch ? (
+            <button
+              type="button"
+              onClick={onEditSearch}
+              className="flex flex-1 min-w-0 items-center gap-2.5 rounded-full bg-white/[0.08] hover:bg-white/[0.12] active:bg-white/[0.15] border border-white/[0.10] h-10 px-3.5 text-left transition-colors"
+              aria-label="Edit search query"
+            >
+              <SearchIcon size={16} className="shrink-0 text-muted-foreground" />
+              <span className="truncate text-sm font-medium text-foreground flex-1">
+                {query}
               </span>
-            )}
-          </div>
-          <h1 className="text-xl sm:text-3xl font-extrabold tracking-tight text-foreground truncate">
-            &ldquo;{query}&rdquo;
-          </h1>
+              {!isLoading && totalResultsCount > 0 && (
+                <span className="shrink-0 text-[11px] font-semibold tabular-nums text-muted-foreground">
+                  {totalResultsCount} {totalResultsCount === 1 ? "result" : "results"}
+                </span>
+              )}
+            </button>
+          ) : (
+            <div className="flex flex-1 min-w-0 items-center justify-between gap-2 px-1">
+              <h1 className="text-lg sm:text-2xl font-extrabold tracking-tight text-foreground truncate">
+                {query}
+              </h1>
+              {!isLoading && totalResultsCount > 0 && (
+                <span className="shrink-0 rounded-full bg-white/[0.08] px-2.5 py-0.5 text-[11px] font-semibold tabular-nums text-muted-foreground">
+                  {totalResultsCount} results
+                </span>
+              )}
+            </div>
+          )}
         </div>
 
-        {/* Filter Pills - Horizontally scrollable for mobile phone users */}
+        {/* Sleek horizontally scrollable filter chips (no contradictory counts) */}
         {availableScopes.length > 2 && (
           <div
             className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar select-none [touch-action:pan-x_pan-y] [-webkit-overflow-scrolling:touch]"
@@ -374,14 +393,6 @@ export function SearchResultsPage({
           >
             {availableScopes.map((item) => {
               const isActive = scope === item.value;
-              const count =
-                item.value === "all"
-                  ? results.tracks.length +
-                    results.artists.length +
-                    results.albums.length +
-                    results.playlists.length
-                  : results[item.field].length;
-
               return (
                 <button
                   key={item.value}
@@ -390,24 +401,14 @@ export function SearchResultsPage({
                   aria-selected={isActive}
                   onClick={() => setScope(item.value)}
                   className={cn(
-                    "flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 min-h-[34px] text-xs font-semibold transition-all active:scale-95",
+                    "flex shrink-0 items-center rounded-lg px-3.5 py-1 min-h-[30px] text-xs font-semibold transition-colors active:scale-95",
                     "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                     isActive
-                      ? "bg-primary text-primary-foreground shadow-sm"
-                      : "bg-background/60 border border-border/40 text-muted-foreground hover:bg-card hover:text-foreground",
+                      ? "bg-foreground text-background shadow-xs font-bold"
+                      : "bg-white/[0.08] border border-white/[0.08] text-foreground/80 hover:bg-white/[0.14] hover:text-foreground",
                   )}
                 >
                   <span>{item.label}</span>
-                  {count > 0 && item.value !== "all" && (
-                    <span
-                      className={cn(
-                        "rounded-full px-1.5 py-0.2 text-[10px] tabular-nums font-bold",
-                        isActive ? "bg-black/20 text-white" : "bg-muted text-muted-foreground",
-                      )}
-                    >
-                      {count}
-                    </span>
-                  )}
                 </button>
               );
             })}
@@ -417,22 +418,22 @@ export function SearchResultsPage({
 
       {/* ── Main Content Area ── */}
       {isLoading || (isDeepLoading && !hasResults) ? (
-        <div className="flex flex-col gap-8">
-          <div className="flex flex-col gap-3">
-            <div className="h-6 w-28 rounded-md bg-foreground/10 animate-pulse" />
+        <div className="flex flex-col gap-6">
+          <div className="flex flex-col gap-2.5">
+            <div className="h-5 w-24 rounded-md bg-foreground/10 animate-pulse" />
             <TrackListSkeleton count={6} />
           </div>
-          <div className="flex flex-col gap-3">
-            <div className="h-6 w-28 rounded-md bg-foreground/10 animate-pulse" />
+          <div className="flex flex-col gap-2.5">
+            <div className="h-5 w-24 rounded-md bg-foreground/10 animate-pulse" />
             <ArtistGridSkeleton count={4} />
           </div>
-          <div className="flex flex-col gap-3">
-            <div className="h-6 w-28 rounded-md bg-foreground/10 animate-pulse" />
+          <div className="flex flex-col gap-2.5">
+            <div className="h-5 w-24 rounded-md bg-foreground/10 animate-pulse" />
             <AlbumGridSkeleton count={4} />
           </div>
         </div>
       ) : !hasResults ? (
-        <div className="flex flex-col items-center justify-center gap-3 px-4 py-20 text-center">
+        <div className="flex flex-col items-center justify-center gap-3 px-4 py-16 text-center">
           <div className="flex size-14 items-center justify-center rounded-full bg-card border border-border/40 text-muted-foreground">
             <SearchIcon size={26} />
           </div>
@@ -445,33 +446,33 @@ export function SearchResultsPage({
           </div>
         </div>
       ) : (
-        <div className="flex flex-col gap-8">
+        <div className="flex flex-col gap-6">
           {/* ════════════ 1. SONGS SECTION (FIRST PRIORITY) ════════════ */}
           {scopedResults.tracks.length > 0 && (
-            <section className="flex flex-col gap-3">
-              {/* Songs Header with Quick Actions */}
-              <div className="flex items-center justify-between gap-2">
+            <section className="flex flex-col gap-2">
+              {/* Compact Songs Header with Quick Actions */}
+              <div className="flex items-center justify-between gap-2 px-0.5">
                 <div className="flex items-center gap-2 min-w-0">
-                  <div className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                    <MusicNoteActiveIcon size={18} />
+                  <div className="flex size-6 shrink-0 items-center justify-center rounded-md bg-primary/15 text-primary">
+                    <MusicNoteActiveIcon size={15} />
                   </div>
-                  <h2 className="text-base sm:text-lg font-bold text-foreground">Songs</h2>
-                  <span className="rounded-full bg-muted/80 px-2 py-0.5 text-xs font-semibold tabular-nums text-muted-foreground">
+                  <h2 className="text-base sm:text-lg font-bold tracking-tight text-foreground">Songs</h2>
+                  <span className="rounded-full bg-white/[0.08] px-2 py-0.5 text-[11px] font-semibold tabular-nums text-muted-foreground">
                     {scopedResults.tracks.length}
                   </span>
-                  {scope === "all" && (
+                  {scope === "all" && scopedResults.tracks.length > 6 && (
                     <button
                       type="button"
                       onClick={() => setScope("songs")}
                       className="ml-0.5 text-xs font-bold text-primary hover:underline active:scale-95 transition-transform shrink-0"
                     >
-                      See all
+                      More
                     </button>
                   )}
                   {isDeepLoading && scope === "songs" && (
-                    <div className="flex items-center gap-1.5 ml-1 text-xs font-semibold text-primary animate-pulse">
-                      <SpinnerSteps size={14} color="currentColor" />
-                      <span className="hidden sm:inline">Loading more songs...</span>
+                    <div className="flex items-center gap-1 ml-1 text-xs font-semibold text-primary">
+                      <SpinnerSteps size={13} color="currentColor" />
+                      <span className="hidden sm:inline">Loading more...</span>
                     </div>
                   )}
                 </div>
@@ -480,18 +481,19 @@ export function SearchResultsPage({
                   <button
                     type="button"
                     onClick={playAllSongs}
-                    className="flex items-center gap-1.5 rounded-full bg-primary px-3 sm:px-3.5 py-1.5 text-xs font-semibold text-primary-foreground shadow-sm transition-transform active:scale-95 hover:opacity-90"
+                    className="flex items-center gap-1.5 rounded-full bg-primary px-3 py-1 text-xs font-bold text-primary-foreground shadow-xs transition-transform active:scale-95 hover:opacity-90"
                     title="Play all search tracks"
                   >
-                    <PlayActiveIcon size={13} />
-                    <span>Play All</span>
+                    <PlayActiveIcon size={12} />
+                    <span>Play all</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={shuffleSongs}
-                    className="flex items-center gap-1.5 rounded-full bg-card border border-border/40 px-2.5 sm:px-3 py-1.5 text-xs font-medium text-foreground transition-all active:scale-95 hover:bg-muted"
+                    className="flex size-7.5 sm:size-auto sm:px-3 sm:py-1 items-center justify-center gap-1.5 rounded-full bg-white/[0.08] border border-white/[0.08] text-xs font-medium text-foreground transition-colors active:scale-95 hover:bg-white/[0.14]"
                     title="Shuffle search results"
+                    aria-label="Shuffle search results"
                   >
                     <ShuffleIcon size={14} />
                     <span className="hidden sm:inline">Shuffle</span>
@@ -499,12 +501,12 @@ export function SearchResultsPage({
                 </div>
               </div>
 
-              {/* Systematic Track List */}
+              {/* Tight Full-Width Track List (reclaims ~56px horizontal width per row on mobile) */}
               <div
-                className="flex flex-col divide-y divide-border/10 rounded-2xl bg-card/25 border border-border/30 overflow-hidden"
+                className="flex flex-col gap-1 sm:rounded-2xl sm:bg-card/25 sm:border sm:border-border/30 sm:divide-y sm:divide-border/10 sm:overflow-hidden"
                 data-onboarding="search-results"
               >
-                {scopedResults.tracks.map((track, displayIndex) => {
+                {visibleTracks.map((track, displayIndex) => {
                   const index = flatItems.findIndex(
                     (item) => item.kind === "track" && item.track.id === track.id,
                   );
@@ -516,21 +518,22 @@ export function SearchResultsPage({
                       key={track.id}
                       data-selectable-index={index}
                       className={cn(
-                        "animate-in fade-in transition-colors",
+                        "transition-colors",
                         selected(index),
                       )}
-                      style={enterStyle(index)}
                       onMouseEnter={() => handleMouseEnter(index)}
                     >
                       <TrackRow
                         track={track}
                         index={displayIndex}
+                        hideIndex={isMobile}
                         isCurrent={isCurrent}
                         isPlaying={isPlaying}
                         showArtwork={true}
-                        showAlbum={true}
+                        showAlbum={!isMobile}
                         showDownload={true}
-                        showRating={true}
+                        showRating={!isMobile}
+                        className="px-2 py-1.5 sm:px-3.5 sm:py-2.5"
                         onSelect={() => playTrack(track)}
                         onContextMenu={(event) => openTrackMenu(event, track)}
                         onQuickAddToQueue={() => playerController.addToQueue(track)}
@@ -541,11 +544,21 @@ export function SearchResultsPage({
                 })}
               </div>
 
+              {scope === "all" && results.tracks.length > 6 && (
+                <button
+                  type="button"
+                  onClick={() => setScope("songs")}
+                  className="self-start rounded-full border border-white/[0.10] bg-white/[0.06] hover:bg-white/[0.12] px-4 py-1.5 text-xs font-semibold text-foreground transition-colors active:scale-95"
+                >
+                  Show all songs ({results.tracks.length}+)
+                </button>
+              )}
+
               {/* Bottom live indicator for streaming category results */}
               {isDeepLoading && scope === "songs" && (
-                <div className="flex items-center justify-center gap-2 py-4 text-xs font-semibold text-muted-foreground animate-pulse">
-                  <SpinnerSteps size={16} color="currentColor" />
-                  <span>Loading full catalog of songs from YouTube Music...</span>
+                <div className="flex items-center justify-center gap-2 py-3 text-xs font-semibold text-muted-foreground">
+                  <SpinnerSteps size={15} color="currentColor" />
+                  <span>Loading more songs from YouTube Music...</span>
                 </div>
               )}
             </section>
@@ -553,36 +566,42 @@ export function SearchResultsPage({
 
           {/* ════════════ 2. ARTISTS SECTION (SECOND PRIORITY) ════════════ */}
           {scopedResults.artists.length > 0 && (
-            <section className="flex flex-col gap-3">
-              <div className="flex items-center justify-between">
+            <section className="flex flex-col gap-2.5">
+              <div className="flex items-center justify-between px-0.5">
                 <div className="flex items-center gap-2">
-                  <div className="flex size-7 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                    <UserActiveIcon size={18} />
+                  <div className="flex size-6 items-center justify-center rounded-md bg-primary/15 text-primary">
+                    <UserActiveIcon size={15} />
                   </div>
-                  <h2 className="text-lg font-bold text-foreground">Artists</h2>
-                  <span className="rounded-full bg-muted/80 px-2 py-0.5 text-xs font-semibold tabular-nums text-muted-foreground">
+                  <h2 className="text-base sm:text-lg font-bold tracking-tight text-foreground">Artists</h2>
+                  <span className="rounded-full bg-white/[0.08] px-2 py-0.5 text-[11px] font-semibold tabular-nums text-muted-foreground">
                     {scopedResults.artists.length}
                   </span>
                   {scope === "all" && (
                     <button
                       type="button"
                       onClick={() => setScope("artists")}
-                      className="ml-1 text-xs font-bold text-primary hover:underline active:scale-95 transition-transform"
+                      className="ml-0.5 text-xs font-bold text-primary hover:underline active:scale-95 transition-transform"
                     >
                       See all
                     </button>
                   )}
                   {isDeepLoading && scope === "artists" && (
-                    <div className="flex items-center gap-1.5 ml-2 text-xs font-semibold text-primary animate-pulse">
-                      <SpinnerSteps size={14} color="currentColor" />
-                      <span className="hidden sm:inline">Loading more artists...</span>
+                    <div className="flex items-center gap-1 ml-1 text-xs font-semibold text-primary">
+                      <SpinnerSteps size={13} color="currentColor" />
+                      <span className="hidden sm:inline">Loading more...</span>
                     </div>
                   )}
                 </div>
               </div>
 
-              {/* Advanced Structured Artist Cards */}
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:[grid-template-columns:repeat(auto-fill,minmax(10.5rem,1fr))]">
+              {/* Horizontal rail in All tab on mobile for tight space optimization; Grid in Artists tab */}
+              <div
+                className={cn(
+                  scope === "all" && isMobile
+                    ? "flex gap-2.5 overflow-x-auto pb-1 no-scrollbar snap-x snap-proximity [touch-action:pan-x_pan-y]"
+                    : "grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:[grid-template-columns:repeat(auto-fill,minmax(10.5rem,1fr))]",
+                )}
+              >
                 {scopedResults.artists.map((artist) => {
                   const index = flatItems.findIndex(
                     (item) => item.kind === "artist" && item.artist.id === artist.id,
@@ -593,41 +612,33 @@ export function SearchResultsPage({
                       type="button"
                       data-selectable-index={index}
                       className={cn(
-                        "group/artist relative flex flex-col items-center rounded-2xl bg-card/40 border border-border/30 p-3.5 sm:p-4 text-center transition-all duration-200",
-                        "active:scale-95 hover:bg-card hover:border-primary/40 hover:shadow-lg hover:-translate-y-0.5",
+                        "group/artist relative flex flex-col items-center rounded-2xl bg-card/50 border border-white/[0.08] p-3 text-center transition-colors",
+                        scope === "all" && isMobile ? "w-32 shrink-0 snap-center" : "w-full",
+                        "active:scale-95 hover:bg-card hover:border-primary/40",
                         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                        "animate-in fade-in",
                         selected(index),
                       )}
-                      style={enterStyle(index)}
                       onClick={() => onOpenArtist(artist)}
                       onMouseEnter={() => handleMouseEnter(index)}
                     >
-                      {/* Circular Avatar Container with Ambient Glow Ring */}
-                      <div className="relative size-24 sm:size-28 shrink-0">
+                      <div className={cn("relative shrink-0", scope === "all" && isMobile ? "size-20" : "size-24 sm:size-28")}>
                         <TrackArtwork
-                          className="size-full rounded-full object-cover shadow-md ring-2 ring-border/40 group-hover/artist:ring-primary/80 group-hover/artist:shadow-[0_0_24px_rgba(255,0,51,0.35)] transition-all duration-300"
+                          className="size-full rounded-full object-cover shadow-md ring-2 ring-border/40 group-hover/artist:ring-primary/80 transition-colors"
                           size={112}
                           artworkUrl={artist.artworkUrl}
-                          iconSize={44}
+                          iconSize={40}
                           variant="artist"
                           preferProxy
                         />
-                        {/* Play Badge Icon on Hover / Active */}
-                        <div className="pointer-events-none absolute bottom-0 right-0 grid size-8 sm:size-9 place-items-center rounded-full bg-primary text-primary-foreground shadow-lg opacity-90 sm:opacity-0 group-hover/artist:opacity-100 group-hover/artist:scale-105 transition-all duration-200">
-                          <PlayActiveIcon size={16} />
+                        <div className="pointer-events-none absolute bottom-0 right-0 grid size-7 sm:size-8 place-items-center rounded-full bg-primary text-primary-foreground shadow-md opacity-90 sm:opacity-0 group-hover/artist:opacity-100 transition-opacity">
+                          <PlayActiveIcon size={14} />
                         </div>
                       </div>
-
-                      {/* Artist Info */}
-                      <strong className="mt-3 w-full truncate text-sm sm:text-base font-bold text-foreground group-hover/artist:text-primary transition-colors">
+                      <strong className="mt-2.5 w-full truncate text-xs sm:text-sm font-bold text-foreground group-hover/artist:text-primary transition-colors">
                         {artist.name}
                       </strong>
-                      <span className="mt-1 inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-0.5 text-[10px] font-semibold text-primary">
-                        Artist
-                      </span>
-                      <span className="mt-1 w-full truncate text-xs text-muted-foreground">
-                        {artist.subscriberCount || "Artist Profile"}
+                      <span className="mt-0.5 w-full truncate text-[11px] text-muted-foreground">
+                        {artist.subscriberCount || "Artist"}
                       </span>
                     </button>
                   );
@@ -638,33 +649,39 @@ export function SearchResultsPage({
 
           {/* ════════════ 3. ALBUMS SECTION ════════════ */}
           {scopedResults.albums.length > 0 && (
-            <section className="flex flex-col gap-3">
-              <div className="flex items-center gap-2">
-                <div className="flex size-7 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                  <AlbumActiveIcon size={18} />
+            <section className="flex flex-col gap-2.5">
+              <div className="flex items-center gap-2 px-0.5">
+                <div className="flex size-6 items-center justify-center rounded-md bg-primary/15 text-primary">
+                  <AlbumActiveIcon size={15} />
                 </div>
-                <h2 className="text-lg font-bold text-foreground">Albums</h2>
-                <span className="rounded-full bg-muted/80 px-2 py-0.5 text-xs font-semibold tabular-nums text-muted-foreground">
+                <h2 className="text-base sm:text-lg font-bold tracking-tight text-foreground">Albums</h2>
+                <span className="rounded-full bg-white/[0.08] px-2 py-0.5 text-[11px] font-semibold tabular-nums text-muted-foreground">
                   {scopedResults.albums.length}
                 </span>
                 {scope === "all" && (
                   <button
                     type="button"
                     onClick={() => setScope("albums")}
-                    className="ml-1 text-xs font-bold text-primary hover:underline active:scale-95 transition-transform"
+                    className="ml-0.5 text-xs font-bold text-primary hover:underline active:scale-95 transition-transform"
                   >
                     See all
                   </button>
                 )}
                 {isDeepLoading && scope === "albums" && (
-                  <div className="flex items-center gap-1.5 ml-2 text-xs font-semibold text-primary animate-pulse">
-                    <SpinnerSteps size={14} color="currentColor" />
-                    <span className="hidden sm:inline">Loading more albums...</span>
+                  <div className="flex items-center gap-1 ml-1 text-xs font-semibold text-primary">
+                    <SpinnerSteps size={13} color="currentColor" />
+                    <span className="hidden sm:inline">Loading more...</span>
                   </div>
                 )}
               </div>
 
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:[grid-template-columns:repeat(auto-fill,minmax(10rem,1fr))]">
+              <div
+                className={cn(
+                  scope === "all" && isMobile
+                    ? "flex gap-2.5 overflow-x-auto pb-1 no-scrollbar snap-x snap-proximity [touch-action:pan-x_pan-y]"
+                    : "grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:[grid-template-columns:repeat(auto-fill,minmax(10rem,1fr))]",
+                )}
+              >
                 {scopedResults.albums.map((album) => {
                   const index = flatItems.findIndex(
                     (item) => item.kind === "album" && item.album.id === album.id,
@@ -674,10 +691,10 @@ export function SearchResultsPage({
                       key={album.id}
                       data-selectable-index={index}
                       className={cn(
-                        "animate-in fade-in transition-all active:scale-95",
+                        scope === "all" && isMobile ? "w-32 shrink-0 snap-center" : "",
+                        "active:scale-95 transition-transform",
                         selectedAlbumCard(index),
                       )}
-                      style={enterStyle(index)}
                       onMouseEnter={() => handleMouseEnter(index)}
                     >
                       <AlbumCard
@@ -698,33 +715,39 @@ export function SearchResultsPage({
 
           {/* ════════════ 4. PLAYLISTS SECTION ════════════ */}
           {scopedResults.playlists.length > 0 && (
-            <section className="flex flex-col gap-3">
-              <div className="flex items-center gap-2">
-                <div className="flex size-7 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                  <PlaylistActiveIcon size={18} />
+            <section className="flex flex-col gap-2.5">
+              <div className="flex items-center gap-2 px-0.5">
+                <div className="flex size-6 items-center justify-center rounded-md bg-primary/15 text-primary">
+                  <PlaylistActiveIcon size={15} />
                 </div>
-                <h2 className="text-lg font-bold text-foreground">Playlists</h2>
-                <span className="rounded-full bg-muted/80 px-2 py-0.5 text-xs font-semibold tabular-nums text-muted-foreground">
+                <h2 className="text-base sm:text-lg font-bold tracking-tight text-foreground">Playlists</h2>
+                <span className="rounded-full bg-white/[0.08] px-2 py-0.5 text-[11px] font-semibold tabular-nums text-muted-foreground">
                   {scopedResults.playlists.length}
                 </span>
                 {scope === "all" && (
                   <button
                     type="button"
                     onClick={() => setScope("playlists")}
-                    className="ml-1 text-xs font-bold text-primary hover:underline active:scale-95 transition-transform"
+                    className="ml-0.5 text-xs font-bold text-primary hover:underline active:scale-95 transition-transform"
                   >
                     See all
                   </button>
                 )}
                 {isDeepLoading && scope === "playlists" && (
-                  <div className="flex items-center gap-1.5 ml-2 text-xs font-semibold text-primary animate-pulse">
-                    <SpinnerSteps size={14} color="currentColor" />
-                    <span className="hidden sm:inline">Loading more playlists...</span>
+                  <div className="flex items-center gap-1 ml-1 text-xs font-semibold text-primary">
+                    <SpinnerSteps size={13} color="currentColor" />
+                    <span className="hidden sm:inline">Loading more...</span>
                   </div>
                 )}
               </div>
 
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:[grid-template-columns:repeat(auto-fill,minmax(10rem,1fr))]">
+              <div
+                className={cn(
+                  scope === "all" && isMobile
+                    ? "flex gap-2.5 overflow-x-auto pb-1 no-scrollbar snap-x snap-proximity [touch-action:pan-x_pan-y]"
+                    : "grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:[grid-template-columns:repeat(auto-fill,minmax(10rem,1fr))]",
+                )}
+              >
                 {scopedResults.playlists.map((playlist) => {
                   const index = flatItems.findIndex(
                     (item) => item.kind === "playlist" && item.playlist.id === playlist.id,
@@ -734,10 +757,10 @@ export function SearchResultsPage({
                       key={playlist.id}
                       data-selectable-index={index}
                       className={cn(
-                        "animate-in fade-in transition-all active:scale-95",
+                        scope === "all" && isMobile ? "w-32 shrink-0 snap-center" : "",
+                        "active:scale-95 transition-transform",
                         selectedAlbumCard(index),
                       )}
-                      style={enterStyle(index)}
                       onMouseEnter={() => handleMouseEnter(index)}
                     >
                       <AlbumCard

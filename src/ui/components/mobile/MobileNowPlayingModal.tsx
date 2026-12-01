@@ -548,7 +548,9 @@ export function MobileNowPlayingModal({
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimeoutRef = useRef<number | null>(null);
 
-  // Real-time zero-lag bottom sheet gesture refs
+  // Real-time zero-lag bottom sheet & swipe-to-dismiss modal gesture refs
+  const modalElRef = useRef<HTMLDivElement | null>(null);
+  const modalDragRef = useRef<{ startY: number; startX: number; lastY: number; startTime: number; active: boolean } | null>(null);
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const sheetTouchStartYRef = useRef<number | null>(null);
   const sheetTouchStartXRef = useRef<number | null>(null);
@@ -634,11 +636,10 @@ export function MobileNowPlayingModal({
   const isRepeatAll = state.playbackOrderMode === "repeat-all";
   const isRepeatOne = state.playbackOrderMode === "repeat-one";
 
-  // HD artwork URL — maxresdefault for YouTube videos, large variant for music covers.
-  // The TrackArtwork component already handles this via its candidate ladder, but the
-  // ambient backdrop <div> loads the URL directly, so we pick the best candidate here.
-  const hdArtworkUrl = currentTrack?.artworkUrl
-    ? (getArtworkUrlCandidates(currentTrack.artworkUrl)[0] ?? currentTrack.artworkUrl)
+  // Lightweight cached thumbnail (120px) for the heavily blurred ambient backdrop: decoding a 1200px image
+  // only to blur it causes noticeable frame drops when sliding the modal open from the mini player.
+  const ambientArtworkUrl = currentTrack?.artworkUrl
+    ? (getArtworkUrlCandidates(currentTrack.artworkUrl, 120)[0] ?? currentTrack.artworkUrl)
     : undefined;
 
   // Instant reactive hook with 0ms delay across track switches
@@ -1354,19 +1355,81 @@ export function MobileNowPlayingModal({
     setQueueSheetState(nextState);
   };
 
-  // Main player background swipe gestures (swipe up opens Up Next; swipe down minimizes/collapses)
-  const mainPlayerTouchStartRef = useRef<{ x: number; y: number } | null>(null);
+  // Main player finger-tracking swipe gestures (swipe down minimizes smoothly; swipe up opens Up Next)
+  const mainPlayerTouchStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
 
-  const handleMainPlayerTouchStart = useCallback((e: React.TouchEvent) => {
-    if (e.touches.length === 0) return;
-    mainPlayerTouchStartRef.current = {
-      x: e.touches[0].clientX,
-      y: e.touches[0].clientY,
-    };
+  const handleMainPlayerTouchStart = useCallback(
+    (e: React.TouchEvent) => {
+      if (e.touches.length === 0) return;
+      const touch = e.touches[0];
+      mainPlayerTouchStartRef.current = {
+        x: touch.clientX,
+        y: touch.clientY,
+        time: performance.now(),
+      };
+      if (queueSheetState === "collapsed" && audioMode !== "lyrics" && !isVideoFullscreen) {
+        modalDragRef.current = {
+          startX: touch.clientX,
+          startY: touch.clientY,
+          lastY: touch.clientY,
+          startTime: performance.now(),
+          active: false,
+        };
+      } else {
+        modalDragRef.current = null;
+      }
+    },
+    [queueSheetState, audioMode, isVideoFullscreen],
+  );
+
+  const handleMainPlayerTouchMove = useCallback((e: React.TouchEvent) => {
+    const drag = modalDragRef.current;
+    if (!drag || e.touches.length === 0) return;
+    const touch = e.touches[0];
+    const dy = touch.clientY - drag.startY;
+    const dx = touch.clientX - drag.startX;
+
+    if (!drag.active) {
+      if (dy > 10 && dy > Math.abs(dx) * 1.25) {
+        drag.active = true;
+        if (modalElRef.current) {
+          modalElRef.current.style.transition = "none";
+        }
+      } else if (Math.abs(dx) > 14 || dy < -12) {
+        modalDragRef.current = null;
+        return;
+      }
+    }
+
+    if (drag.active && modalElRef.current) {
+      drag.lastY = touch.clientY;
+      const clampedDy = Math.max(0, dy);
+      modalElRef.current.style.transform = `translate3d(0, ${clampedDy}px, 0)`;
+    }
   }, []);
 
   const handleMainPlayerTouchEnd = useCallback(
     (e: React.TouchEvent) => {
+      const drag = modalDragRef.current;
+      modalDragRef.current = null;
+      if (drag?.active && modalElRef.current) {
+        const touch = e.changedTouches[0];
+        const dy = touch ? Math.max(0, touch.clientY - drag.startY) : 0;
+        const elapsed = Math.max(1, performance.now() - drag.startTime);
+        const velocity = dy / elapsed;
+        mainPlayerTouchStartRef.current = null;
+
+        if (dy > 95 || (dy > 42 && velocity > 0.45)) {
+          modalElRef.current.style.transition = "";
+          modalElRef.current.style.transform = "";
+          onClose();
+          return;
+        }
+        modalElRef.current.style.transition = "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)";
+        modalElRef.current.style.transform = "translate3d(0, 0, 0)";
+        return;
+      }
+
       if (!mainPlayerTouchStartRef.current || e.changedTouches.length === 0) return;
       const touch = e.changedTouches[0];
       const deltaX = touch.clientX - mainPlayerTouchStartRef.current.x;
@@ -1375,14 +1438,12 @@ export function MobileNowPlayingModal({
 
       if (Math.abs(deltaY) > 28 && Math.abs(deltaY) > Math.abs(deltaX)) {
         if (deltaY < -28) {
-          // SWIPE UP anywhere on main player -> Open Up Next Queue!
           if (queueSheetState === "collapsed") {
             setQueueSheetState("half");
           } else if (queueSheetState === "half") {
             setQueueSheetState("full");
           }
         } else if (deltaY > 28) {
-          // SWIPE DOWN -> if Up Next is open, collapse it; if already collapsed, minimize to miniplayer!
           if (queueSheetState === "full") {
             setQueueSheetState("half");
           } else if (queueSheetState === "half") {
@@ -1706,14 +1767,15 @@ export function MobileNowPlayingModal({
     <AnimatePresence>
       {isOpen && (
         <motion.div
+          ref={modalElRef}
           key="mobile-now-playing-modal"
           initial={{ y: "100%" }}
           animate={{ y: 0 }}
           exit={{ y: "100%" }}
-          transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-          className="fixed inset-0 z-50 flex flex-col bg-[#050505] text-foreground select-none overflow-hidden transform-gpu will-change-transform"
+          transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+          className="fixed inset-0 z-50 flex flex-col bg-[#070709] text-foreground select-none overflow-hidden transform-gpu will-change-transform [contain:layout_style_paint] overscroll-contain"
         >
-          {/* Full-screen Ambient Light (disabled in fullscreen video to avoid GPU blur compositing overhead) */}
+          {/* Full-screen Ambient Light (uses fast 120px cached artwork for zero decode stutter) */}
           {isVideoFullscreen && audioMode === "video" ? null : showModalVideo && videoFrameReady ? (
             <>
               <canvas
@@ -1727,13 +1789,13 @@ export function MobileNowPlayingModal({
             </>
           ) : (
             <>
-              {hdArtworkUrl && (
+              {ambientArtworkUrl && (
                 <div
-                  key={hdArtworkUrl}
+                  key={ambientArtworkUrl}
                   aria-hidden="true"
-                  className="absolute inset-0 -z-20 pointer-events-none scale-115 bg-cover bg-center opacity-75 blur-[22px] saturate-150 brightness-110 transform-gpu transition-all duration-300"
+                  className="absolute inset-0 -z-20 pointer-events-none scale-115 bg-cover bg-center opacity-75 blur-[20px] saturate-150 brightness-110 transform-gpu transition-opacity duration-300"
                   style={{
-                    backgroundImage: `url("${hdArtworkUrl}")`,
+                    backgroundImage: `url("${ambientArtworkUrl}")`,
                   }}
                 />
               )}
@@ -1827,6 +1889,7 @@ export function MobileNowPlayingModal({
           {queueSheetState !== "full" && (
             <div
               onTouchStart={handleMainPlayerTouchStart}
+              onTouchMove={handleMainPlayerTouchMove}
               onTouchEnd={handleMainPlayerTouchEnd}
               className={cn(
                 "flex flex-1 flex-col overflow-hidden z-10",
@@ -2056,6 +2119,8 @@ export function MobileNowPlayingModal({
                       ) : (
                         <TrackArtwork
                           artworkUrl={currentTrack?.artworkUrl}
+                          size={360}
+                          loading="eager"
                           className="size-full object-cover pointer-events-none"
                         />
                       )}
@@ -2082,11 +2147,11 @@ export function MobileNowPlayingModal({
                         </div>
                       )}
                       {isLoading && (
-                        <div className="absolute inset-0 bg-black/45 backdrop-blur-[2px] flex flex-col items-center justify-center gap-2.5 transition-all">
-                          <div className="size-12 rounded-full bg-black/75 border border-white/20 flex items-center justify-center shadow-lg">
+                        <div className="absolute inset-0 bg-black/50 flex flex-col items-center justify-center gap-2.5 transition-opacity duration-150">
+                          <div className="size-12 rounded-full bg-black/80 border border-white/20 flex items-center justify-center shadow-lg">
                             <SpinnerSteps size={24} className="text-primary" />
                           </div>
-                          <span className="text-xs font-semibold text-white/90 px-3 py-1 rounded-full bg-black/60 border border-white/10 backdrop-blur-md">
+                          <span className="text-xs font-semibold text-white/90 px-3 py-1 rounded-full bg-black/75 border border-white/10">
                             Buffering stream...
                           </span>
                         </div>
@@ -2136,7 +2201,7 @@ export function MobileNowPlayingModal({
                         className="flex items-center gap-2 overflow-x-auto no-scrollbar py-1 relative z-20"
                       >
                         {/* Like / Dislike Combined Pill */}
-                        <div className="flex items-center rounded-full bg-black/40 backdrop-blur-xl hover:bg-black/50 border border-white/15 h-9 px-3.5 gap-2.5 text-xs font-medium text-white shrink-0 shadow-sm">
+                        <div className="flex items-center rounded-full bg-white/[0.12] hover:bg-white/[0.17] border border-white/15 h-9 px-3.5 gap-2.5 text-xs font-medium text-white shrink-0 shadow-sm">
                           <button
                             type="button"
                             onClick={handleToggleLike}
@@ -2175,7 +2240,7 @@ export function MobileNowPlayingModal({
                         <button
                           type="button"
                           onClick={() => handleSetAudioMode("lyrics")}
-                          className="flex items-center gap-2 rounded-full h-9 px-4 text-xs font-medium shrink-0 active:scale-95 transition-all bg-black/40 backdrop-blur-xl hover:bg-black/50 border border-white/15 text-white/90 hover:text-white shadow-sm"
+                          className="flex items-center gap-2 rounded-full h-9 px-4 text-xs font-medium shrink-0 active:scale-95 transition-transform bg-white/[0.12] hover:bg-white/[0.17] border border-white/15 text-white/90 hover:text-white shadow-sm"
                         >
                           <QuoteIcon size={16} />
                           <span>Lyrics</span>
@@ -2185,7 +2250,7 @@ export function MobileNowPlayingModal({
                         <button
                           type="button"
                           onClick={handleSaveToPlaylist}
-                          className="flex items-center gap-2 rounded-full bg-black/40 backdrop-blur-xl hover:bg-black/50 border border-white/15 h-9 px-4 text-xs font-medium text-white/90 hover:text-white active:scale-95 transition-all shrink-0 shadow-sm"
+                          className="flex items-center gap-2 rounded-full bg-white/[0.12] hover:bg-white/[0.17] border border-white/15 h-9 px-4 text-xs font-medium text-white/90 hover:text-white active:scale-95 transition-transform shrink-0 shadow-sm"
                         >
                           <YTSaveIcon size={18} />
                           <span>Save</span>
@@ -2195,7 +2260,7 @@ export function MobileNowPlayingModal({
                         <button
                           type="button"
                           onClick={handleShare}
-                          className="flex items-center gap-2 rounded-full bg-black/40 backdrop-blur-xl hover:bg-black/50 border border-white/15 h-9 px-4 text-xs font-medium text-white/90 hover:text-white active:scale-95 transition-all shrink-0 shadow-sm"
+                          className="flex items-center gap-2 rounded-full bg-white/[0.12] hover:bg-white/[0.17] border border-white/15 h-9 px-4 text-xs font-medium text-white/90 hover:text-white active:scale-95 transition-transform shrink-0 shadow-sm"
                         >
                           <ShareIcon size={18} />
                           <span>Share</span>
@@ -2206,7 +2271,7 @@ export function MobileNowPlayingModal({
                           type="button"
                           onClick={handleToggleDownload}
                           className={cn(
-                            "flex items-center gap-2 rounded-full bg-black/40 backdrop-blur-xl hover:bg-black/50 border border-white/15 h-9 px-4 text-xs font-medium active:scale-95 transition-all shrink-0 shadow-sm",
+                            "flex items-center gap-2 rounded-full bg-white/[0.12] hover:bg-white/[0.17] border border-white/15 h-9 px-4 text-xs font-medium active:scale-95 transition-transform shrink-0 shadow-sm",
                             downloadStatus === "ready"
                               ? "text-white font-semibold"
                               : "text-white/90 hover:text-white",
@@ -2718,10 +2783,10 @@ export function MobileNowPlayingModal({
             className={cn(
               "fixed inset-x-0 bottom-0 top-0 z-40 flex flex-col transform-gpu transition-transform duration-300 ease-[cubic-bezier(0.25,1,0.5,1)] will-change-transform",
               queueSheetState === "full"
-                ? "bg-[#0a0a0a]/95 backdrop-blur-2xl text-foreground pointer-events-auto"
+                ? "bg-[#0a0a0a]/98 text-foreground pointer-events-auto"
                 : queueSheetState === "half"
-                ? "bg-[#121215]/85 backdrop-blur-2xl rounded-t-3xl border-t border-white/20 shadow-[0_-16px_48px_rgba(0,0,0,0.9),inset_0_1px_0_0_rgba(255,255,255,0.2)] pointer-events-auto"
-                : "bg-[#121215]/80 backdrop-blur-xl border-t border-white/15 shadow-[0_-8px_24px_rgba(0,0,0,0.6)] pointer-events-none",
+                ? "bg-[#121215]/96 rounded-t-3xl border-t border-white/20 shadow-[0_-16px_48px_rgba(0,0,0,0.9),inset_0_1px_0_0_rgba(255,255,255,0.2)] pointer-events-auto"
+                : "bg-[#121215]/92 border-t border-white/15 shadow-[0_-8px_24px_rgba(0,0,0,0.6)] pointer-events-none",
             )}
           >
             {/* DRAG HANDLE & HEADER BAR */}
@@ -2879,7 +2944,7 @@ export function MobileNowPlayingModal({
 
         {/* Feedback toast */}
         {toastMessage && (
-          <div className="fixed top-14 sm:top-8 left-1/2 -translate-x-1/2 z-[250] flex items-center gap-2.5 rounded-full bg-neutral-900/95 dark:bg-zinc-950/95 px-4 py-2 text-sm font-medium text-white shadow-[0_16px_40px_rgba(0,0,0,0.7)] border border-white/15 backdrop-blur-2xl pointer-events-none select-none whitespace-nowrap animate-in fade-in slide-in-from-top-4 duration-200">
+          <div className="fixed top-14 sm:top-8 left-1/2 -translate-x-1/2 z-[250] flex items-center gap-2.5 rounded-full bg-neutral-900/98 px-4 py-2 text-sm font-medium text-white shadow-[0_16px_40px_rgba(0,0,0,0.7)] border border-white/15 pointer-events-none select-none whitespace-nowrap animate-in fade-in slide-in-from-top-4 duration-200">
             <div className="flex size-6 shrink-0 items-center justify-center rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
               <CheckIcon size={14} aria-hidden="true" />
             </div>

@@ -2352,7 +2352,7 @@ export default function App() {
               />
             )}
             {activeTab?.view === "search" && (
-                <SearchResultsPage
+              <SearchResultsPage
                 query={activeTab.searchQuery ?? ""}
                 results={activeTab.mixedSearchResults ?? {
                   artists: [],
@@ -2361,12 +2361,13 @@ export default function App() {
                   playlists: [],
                 }}
                 isLoading={activeTab.searchLoading ?? false}
-                  playerController={playerController}
-                    onPlayTrack={handlePlaySearchResult}
+                playerController={playerController}
+                onPlayTrack={handlePlaySearchResult}
                 onOpenArtist={(artist) => handleNavigateArtist(artist)}
                 onOpenAlbum={handleNavigateAlbum}
                 onOpenPlaylist={handleNavigatePlaylist}
-                />
+                onEditSearch={() => setIsSearchOpen(true)}
+              />
             )}
             {activeTab?.view === "library" && (
               <LibraryPage
