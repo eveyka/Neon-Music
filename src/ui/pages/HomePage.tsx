@@ -23,6 +23,7 @@ import { AlbumGridSkeleton, PickCardSkeleton } from "../components/Skeleton";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { MobileHeader } from "../components/mobile/MobileHeader";
 import { logInternalError } from "../../internal/logging";
+import { curateMadeForYouTracks, pickPersonalizedSeeds } from "./madeForYou";
 
 const DISCOVERY_QUERIES = [
   "latest songs",
@@ -71,7 +72,7 @@ const PICKS_ARC = 68;
  * (convex raises the centre cards), plus the hover lift. Sized so nothing reaches the clip
  * edge rather than exactly hugging the card.
  */
-const PICKS_STAGE_HEIGHT = PICKS_ITEM_SIZE + PICKS_ARC ;
+const PICKS_STAGE_HEIGHT = PICKS_ITEM_SIZE + PICKS_ARC;
 
 /*
  * How each section is sliced from the underlying lists — named rather than left as the literal
@@ -87,22 +88,29 @@ const MORE_SUGGESTIONS_COUNT = RECENT_LARGE_COUNT;
 const suggestionCache = new Map<string, Track[]>();
 const suggestionLoads = new Map<string, Promise<Track[]>>();
 const EMPTY_TRACKS: Track[] = [];
-const NOOP = () => {};
+const NOOP = () => { };
 
-const MADE_FOR_YOU_STORAGE_KEY = "neno.made_for_you.cache.v1";
+const MADE_FOR_YOU_STORAGE_KEY = "neno.made_for_you.cache.v2";
+const MADE_FOR_YOU_TTL_MS = 15 * 60 * 1000;
 
-function readPersistedSuggestions(): Track[] | null {
+function readPersistedSuggestions(): { tracks: Track[]; isFresh: boolean } | null {
   try {
     if (typeof localStorage === "undefined") return null;
     const raw = localStorage.getItem(MADE_FOR_YOU_STORAGE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed) || parsed.length === 0) return null;
-    const valid = parsed.filter(
+    const parsed = JSON.parse(raw) as { tracks?: unknown; updatedAt?: number } | unknown[];
+    const list = Array.isArray(parsed) ? parsed : parsed?.tracks;
+    const updatedAt = !Array.isArray(parsed) && typeof parsed?.updatedAt === "number" ? parsed.updatedAt : 0;
+    if (!Array.isArray(list) || list.length === 0) return null;
+    const valid = list.filter(
       (item): item is Track =>
         Boolean(item && typeof item === "object" && typeof (item as Track).id === "string" && typeof (item as Track).title === "string"),
     );
-    return valid.length > 0 ? valid.slice(0, 36) : null;
+    if (valid.length === 0) return null;
+    return {
+      tracks: valid.slice(0, 36),
+      isFresh: updatedAt > 0 && Date.now() - updatedAt < MADE_FOR_YOU_TTL_MS,
+    };
   } catch {
     return null;
   }
@@ -111,7 +119,10 @@ function readPersistedSuggestions(): Track[] | null {
 function writePersistedSuggestions(tracks: Track[]): void {
   try {
     if (typeof localStorage === "undefined" || tracks.length === 0) return;
-    localStorage.setItem(MADE_FOR_YOU_STORAGE_KEY, JSON.stringify(tracks.slice(0, 36)));
+    localStorage.setItem(
+      MADE_FOR_YOU_STORAGE_KEY,
+      JSON.stringify({ tracks: tracks.slice(0, 36), updatedAt: Date.now() }),
+    );
   } catch {
     // Ignore quota/storage errors
   }
@@ -119,10 +130,13 @@ function writePersistedSuggestions(tracks: Track[]): void {
 
 /**
  * Module-level persistent cache across screen switches.
- * Prevents recommendations and home shelves from re-randomizing when switching tabs or pages.
+ * Prevents recommendations and home shelves from re-randomizing when switching tabs or pages
+ * within the same session, while still refreshing taste-matched picks on a new app launch.
  */
 let persistentHomeFeed: BrowsePage | null = null;
-let persistentSuggestions: Track[] | null = readPersistedSuggestions();
+const initialPersistedSuggestions = readPersistedSuggestions();
+let persistentSuggestions: Track[] | null = initialPersistedSuggestions?.tracks ?? null;
+let hasRefreshedSuggestionsInSession = false;
 
 /**
  * Cap on memoized suggestion sets.
@@ -289,6 +303,7 @@ export function HomePage({
     ) {
       persistentHomeFeed = null;
       persistentSuggestions = null;
+      hasRefreshedSuggestionsInSession = false;
       suggestionCache.clear();
       suggestionLoads.clear();
       syncedConfirmedAccountRef.current = null;
@@ -557,8 +572,8 @@ export function HomePage({
     ]);
     const accountKey = `${libraryState.library?.account?.name ?? libraryState.status}:${recentTrackKey}:${homeFeedTracks.length > 0 ? homeFeedTracks[0].id : "no-feed"}`;
     const shouldRefreshInBackground =
-      libraryState.status === "ready" &&
-      syncedPersonalizedSuggestionsRef.current !== accountKey;
+      !hasRefreshedSuggestionsInSession ||
+      (libraryState.status === "ready" && syncedPersonalizedSuggestionsRef.current !== accountKey);
 
     // Wait briefly if library & auth cookie are still restoring (~10-50ms) and nothing is cached yet
     if (isWaitingForLibrary && !hasInitialCache) {
@@ -585,17 +600,19 @@ export function HomePage({
     }
 
     const loadSuggestions = async (): Promise<Track[]> => {
-      const accountSeeds = uniqueTracks([
-        ...recentlyPlayed,
-        ...likedSongs.slice(0, 12),
-        ...homeFeedTracks,
-      ]);
-      const seeds = shuffle(accountSeeds).slice(0, 3);
-      let loaded: Track[] = [...homeFeedTracks];
+      const seeds = pickPersonalizedSeeds({
+        localHistory: recentPlays,
+        likedSongs,
+        recentlyPlayed,
+        homeFeedTracks,
+        maxSeeds: 4,
+      });
+      const recTracks: Track[] = [];
+      const searchFallback: Track[] = [];
 
       if (seeds.length > 0) {
         const recsTimeout = new Promise<PromiseSettledResult<Track[]>[]>((resolve) =>
-          setTimeout(() => resolve([]), 5000),
+          setTimeout(() => resolve([]), 6000),
         );
         const recsPromise = Promise.allSettled(
           seeds.map((seed) => libraryController.getRecommendations(seed)),
@@ -603,16 +620,15 @@ export function HomePage({
         const recommendationSets = await Promise.race([recsPromise, recsTimeout]);
         for (const result of recommendationSets) {
           if (result.status === "fulfilled") {
-            loaded.push(...result.value);
+            recTracks.push(...result.value);
           }
         }
       }
 
       // Only fall back to generic discovery search queries when genuinely signed out
-      // with zero account history and zero YouTube Music home shelves.
-      const isSignedOutOrEmpty =
-        libraryState.status === "signed-out" && loaded.length === 0 && accountSeeds.length === 0;
-      if (isSignedOutOrEmpty || (loaded.length < 8 && accountSeeds.length === 0 && !isWaitingForLibrary)) {
+      // with zero account history, zero local plays, and zero YouTube Music home shelves.
+      const hasTasteSignals = seeds.length > 0 || recentPlays.length > 0 || likedSongs.length > 0;
+      if (!hasTasteSignals || (recTracks.length + homeFeedTracks.length < 8 && !hasTasteSignals && !isWaitingForLibrary)) {
         const randomQueries = shuffle(DISCOVERY_QUERIES).slice(0, 2);
         const searchTimeout = new Promise<PromiseSettledResult<Track[]>[]>((resolve) =>
           setTimeout(() => resolve([]), 5000),
@@ -623,21 +639,22 @@ export function HomePage({
         const searchSets = await Promise.race([searchPromise, searchTimeout]);
         for (const res of searchSets) {
           if (res.status === "fulfilled") {
-            loaded.push(...res.value);
+            searchFallback.push(...res.value);
           }
         }
       }
 
-      const personalized = uniqueTracks([
-        ...loaded,
-        ...likedSongs.slice(0, 12),
-        ...recentlyPlayed.slice(0, 12),
-      ]);
-      if (personalized.length === 0) return [];
-      // Preserve YouTube Music's top personalized picks near the front while adding fresh variety
-      const topAccountPicks = personalized.slice(0, 6);
-      const variedRest = shuffle(personalized.slice(6));
-      return [...topAccountPicks, ...variedRest].slice(0, 36);
+      const previousIds = new Set((cachedLocal ?? []).slice(0, 14).map((t) => t.id));
+      return curateMadeForYouTracks({
+        recommendations: recTracks,
+        homeDiscover: homeFeedTracks,
+        likedSongs,
+        recentlyPlayed,
+        localHistory: recentPlays,
+        searchFallback,
+        previousIds,
+        limit: 36,
+      });
     };
 
     let loadPromise = suggestionLoads.get(accountKey);
@@ -652,6 +669,7 @@ export function HomePage({
     void loadPromise
       .then((loadedSuggestions) => {
         if (loadedSuggestions.length > 0) {
+          hasRefreshedSuggestionsInSession = true;
           writeSuggestionCache(suggestionCacheKey, loadedSuggestions);
           persistentSuggestions = loadedSuggestions;
           if (loadId === loadIdRef.current) {
@@ -714,52 +732,51 @@ export function HomePage({
     };
 
     const fetchFreshSuggestions = async (freshHomePage?: BrowsePage) => {
-      const prevTopIds = new Set(suggestions.slice(0, 6).map((t) => t.id));
+      const prevTopIds = new Set(suggestions.slice(0, 14).map((t) => t.id));
       try {
         const homeTracks = freshHomePage
           ? uniqueTracks(freshHomePage.shelves.flatMap((s) => s.tracks))
           : uniqueTracks([...dailyDiscoverTracks, ...(quickPicksShelf?.tracks ?? EMPTY_TRACKS)]);
-        const seedPool = uniqueTracks([
-          ...recentlyPlayed,
-          ...likedSongs.slice(0, 12),
-          ...homeTracks,
-          ...recentPlays,
-        ]);
-        const seeds = shuffle(seedPool).slice(0, 3);
+        const seeds = pickPersonalizedSeeds({
+          localHistory: recentPlays,
+          likedSongs,
+          recentlyPlayed,
+          homeFeedTracks: homeTracks,
+          maxSeeds: 4,
+        });
 
         const recsTask =
           seeds.length > 0
             ? Promise.race([
                 Promise.allSettled(seeds.map((seed) => libraryController.getRecommendations(seed))),
-                new Promise<PromiseSettledResult<Track[]>[]>((resolve) => setTimeout(() => resolve([]), 5000)),
+                new Promise<PromiseSettledResult<Track[]>[]>((resolve) => setTimeout(() => resolve([]), 6000)),
               ])
             : Promise.resolve<PromiseSettledResult<Track[]>[]>([]);
 
-        const shouldUseGenericFallback = seedPool.length === 0 || libraryState.status === "signed-out";
-        const query = shouldUseGenericFallback ? shuffle(DISCOVERY_QUERIES)[0] : null;
+        const hasTasteSignals = seeds.length > 0 || recentPlays.length > 0 || likedSongs.length > 0;
+        const query = !hasTasteSignals ? shuffle(DISCOVERY_QUERIES)[0] : null;
         const searchTask = query
           ? Promise.race([
-              searchController.searchTracks(query),
-              new Promise<Track[]>((resolve) => setTimeout(() => resolve([]), 5000)),
-            ])
+            searchController.searchTracks(query),
+            new Promise<Track[]>((resolve) => setTimeout(() => resolve([]), 5000)),
+          ])
           : Promise.resolve<Track[]>([]);
 
         const [recResults, searchResults] = await Promise.all([recsTask, searchTask]);
         const recTracks = recResults.flatMap((r) => (r.status === "fulfilled" ? r.value : []));
-        const combined = uniqueTracks([
-          ...homeTracks,
-          ...recTracks,
-          ...searchResults,
-          ...likedSongs.slice(0, 10),
-          ...recentlyPlayed.slice(0, 10),
-        ]);
+        const fresh = curateMadeForYouTracks({
+          recommendations: recTracks,
+          homeDiscover: homeTracks,
+          likedSongs,
+          recentlyPlayed,
+          localHistory: recentPlays,
+          searchFallback: searchResults,
+          previousIds: prevTopIds,
+          limit: 36,
+        });
 
-        // Rotate away from the previous top Hero cards whenever enough fresh candidates exist
-        const rotated = combined.filter((t) => !prevTopIds.has(t.id));
-        const pool = rotated.length >= 10 ? rotated : combined;
-
-        if (pool.length > 0) {
-          const fresh = shuffle(pool).slice(0, 36);
+        if (fresh.length > 0) {
+          hasRefreshedSuggestionsInSession = true;
           persistentSuggestions = fresh;
           writeSuggestionCache(suggestionCacheKey, fresh);
           setSuggestions(fresh);
@@ -769,7 +786,7 @@ export function HomePage({
       }
     };
 
-    void libraryController.refresh({ suppressFailure: true }).catch(() => {});
+    void libraryController.refresh({ suppressFailure: true }).catch(() => { });
     const [homeResult] = await Promise.allSettled([
       (async () => {
         await fetchHomeFeed();
@@ -881,7 +898,7 @@ export function HomePage({
             if (requestId === moodRequestIdRef.current && results && results.length > 0) {
               setSuggestions(shuffle(results).slice(0, 36));
             }
-          } catch {}
+          } catch { }
         }
       } finally {
         if (requestId === moodRequestIdRef.current) {
@@ -921,9 +938,8 @@ export function HomePage({
 
   const dailyDiscoverSection = (
     <section
-      className={`flex flex-col gap-2.5 overflow-y-visible ${
-        isLoadingHomeFeed && dailyDiscoverTracks.length === 0 ? "opacity-60" : "opacity-100 transition-opacity"
-      }`}
+      className={`flex flex-col gap-2.5 overflow-y-visible ${isLoadingHomeFeed && dailyDiscoverTracks.length === 0 ? "opacity-60" : "opacity-100 transition-opacity"
+        }`}
     >
       <div className="flex items-center justify-between gap-3">
         <h3 className="text-xl font-bold tracking-tight text-foreground">Daily Discover</h3>
@@ -1198,17 +1214,17 @@ export function HomePage({
       {(libraryState.status === "ready" || libraryState.status === "signed-out") &&
         !loadingMoodId &&
         (speedDialItems.length > 0 || isLoadingHomeFeed) && (
-        <SpeedDialSection
-          items={speedDialItems}
-          account={libraryState.library?.account}
-          playerController={playerController}
-          onOpenSpeedDial={() => onOpenSpeedDial?.(speedDialItems)}
-          onOpenAlbum={onOpenAlbum}
-          onOpenPlaylist={onOpenPlaylist}
-          onOpenArtist={onOpenArtist}
-          isLoading={isLoadingHomeFeed && speedDialItems.length === 0}
-        />
-      )}
+          <SpeedDialSection
+            items={speedDialItems}
+            account={libraryState.library?.account}
+            playerController={playerController}
+            onOpenSpeedDial={() => onOpenSpeedDial?.(speedDialItems)}
+            onOpenAlbum={onOpenAlbum}
+            onOpenPlaylist={onOpenPlaylist}
+            onOpenArtist={onOpenArtist}
+            isLoading={isLoadingHomeFeed && speedDialItems.length === 0}
+          />
+        )}
 
       {/* ── 3. Quick Destinations (Library, Browse, History, Downloads) ───── */}
       {!loadingMoodId && <HomeDestinations {...destinations} />}
@@ -1220,25 +1236,25 @@ export function HomePage({
       {showYtmHomeFeed &&
         (libraryState.status === "ready" || libraryState.status === "signed-out") &&
         !loadingMoodId && (
-        trendingCommunityShelf ? (
-          <div className="flex flex-col gap-2.5">
-            <BrowseShelves
-              shelves={[trendingCommunityShelf]}
-              playerController={playerController}
-              libraryController={libraryController}
-              onOpenAlbum={onOpenAlbum ?? NOOP}
-              onOpenArtist={onOpenArtist ?? NOOP}
-              onOpenPlaylist={onOpenPlaylist ?? NOOP}
-              onFollowLink={(link) => void handleMoodSelect(link.title, link)}
-            />
-          </div>
-        ) : isLoadingHomeFeed ? (
-          <section className="flex flex-col gap-2.5">
-            <div className="h-6 w-48 rounded-lg bg-white/10 animate-pulse" />
-            <AlbumGridSkeleton count={isMobile ? 3 : 6} label="Loading trending community playlists" />
-          </section>
-        ) : null
-      )}
+          trendingCommunityShelf ? (
+            <div className="flex flex-col gap-2.5">
+              <BrowseShelves
+                shelves={[trendingCommunityShelf]}
+                playerController={playerController}
+                libraryController={libraryController}
+                onOpenAlbum={onOpenAlbum ?? NOOP}
+                onOpenArtist={onOpenArtist ?? NOOP}
+                onOpenPlaylist={onOpenPlaylist ?? NOOP}
+                onFollowLink={(link) => void handleMoodSelect(link.title, link)}
+              />
+            </div>
+          ) : isLoadingHomeFeed ? (
+            <section className="flex flex-col gap-2.5">
+              <div className="h-6 w-48 rounded-lg bg-white/10 animate-pulse" />
+              <AlbumGridSkeleton count={isMobile ? 3 : 6} label="Loading trending community playlists" />
+            </section>
+          ) : null
+        )}
 
       {compactRecent.length === 0 && isWaitingForLibrary && !loadingMoodId && (
         <section className="flex flex-col gap-2.5">
