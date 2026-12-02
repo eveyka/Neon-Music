@@ -78,6 +78,26 @@ class MediaPlaybackService : Service() {
         @Volatile
         var isInAppVideoMode: Boolean = false
 
+        @Volatile
+        var instance: MediaPlaybackService? = null
+            private set
+
+        fun onExitInAppVideoMode() {
+            isInAppVideoMode = false
+            val svc = instance ?: return
+            if (isPlaybackActive) {
+                svc.resumeHandler.post {
+                    try {
+                        if (!svc.hasAudioFocus && !svc.isSystemInCallMode() && !svc.isCallOngoing) {
+                            svc.requestAudioFocus()
+                        }
+                        svc.acquireWakeLock()
+                        svc.syncServiceKeepalive()
+                    } catch (_: Throwable) {}
+                }
+            }
+        }
+
         fun startOrUpdate(
             context: Context,
             title: String,
@@ -501,6 +521,7 @@ class MediaPlaybackService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         isServiceRunning = true
         try {
             ensureNativeContext()
@@ -1455,6 +1476,9 @@ class MediaPlaybackService : Service() {
     }
 
     override fun onDestroy() {
+        if (instance === this) {
+            instance = null
+        }
         isPlaybackActive = false
         isServiceRunning = false
         serviceKeepaliveActive = false

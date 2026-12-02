@@ -301,6 +301,9 @@ class MainActivity : TauriActivity() {
     override fun onPause() {
         isActivityResumed = false
         if (MediaPlaybackService.isInAppVideoMode) {
+            if (MediaPlaybackService.isPlaybackActive) {
+                isMediaActive = true
+            }
             resolveWebView()?.evaluateJavascript(
                 "if (typeof window.__neno_prepare_background_video === 'function') { window.__neno_prepare_background_video(); }",
                 null
@@ -565,7 +568,11 @@ class MainActivity : TauriActivity() {
 
         @JavascriptInterface
         fun setInAppVideoMode(active: Boolean) {
-            MediaPlaybackService.isInAppVideoMode = active
+            if (active) {
+                MediaPlaybackService.isInAppVideoMode = true
+            } else {
+                MediaPlaybackService.onExitInAppVideoMode()
+            }
         }
 
         @JavascriptInterface

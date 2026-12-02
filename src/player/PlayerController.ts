@@ -3526,6 +3526,7 @@ export class PlayerController {
     options?: { resumeTrackId?: string; resumeTimeSec?: number },
   ): void {
     if (clock) {
+      this.backgroundVideoAudioTrackId = null;
       this.externalClock = clock;
       this.audioEngine.setMuted(true);
       this.audioEngine.pause();
@@ -3595,13 +3596,13 @@ export class PlayerController {
 
     this.externalClock = null;
     this.backgroundVideoAudioTrackId = trackId;
-    // Clear the paused Song deck (which may still be sitting at the pre-Video timestamp, e.g. 0:30)
-    // BEFORE unmuting/loading Video's own audio so it can never unmute or resume at the stale Song offset.
-    this.loadedTrackId = null;
-    this.audioEngine.stop();
-    this.audioEngine.setMuted(this.state.muted);
-
     const wasPlaying = this.state.status === "playing";
+    // Pause any stale Song deck position without tearing down BackgroundQueueManager mid-minimize,
+    // and keep Android MediaPlaybackService notified while the handoff loads.
+    this.audioEngine.setMuted(true);
+    this.audioEngine.pause();
+    this.loadedTrackId = null;
+
     const safeStartSec =
       Number.isFinite(startTimeSec) && startTimeSec > 0
         ? videoDurationSec > 1.5
@@ -3612,6 +3613,7 @@ export class PlayerController {
       this.lastValidPlaybackPositionSec = safeStartSec;
       this.pendingSeekTime = safeStartSec;
     }
+    this.emit();
 
     try {
       await this.audioEngine.loadTrack(
@@ -3633,6 +3635,7 @@ export class PlayerController {
       }
       this.loadedTrackId = trackId;
       this.pendingSeekTime = null;
+      this.audioEngine.setMuted(this.state.muted);
       if (safeStartSec > 0.5) {
         this.lastValidPlaybackPositionSec = safeStartSec;
         const seeked = await this.audioEngine.seekToAsync(safeStartSec);
@@ -3659,21 +3662,23 @@ export class PlayerController {
       });
       this.backgroundVideoAudioTrackId = null;
       this.loadedTrackId = null;
-      this.audioEngine.stop();
       try {
         await this.ensureTrackLoaded(track);
         if (this.state.currentTrack?.id !== trackId) return;
+        this.audioEngine.setMuted(this.state.muted);
         const songDur = this.audioEngine.getDuration() || track.durationSec || 0;
         const clamped =
           songDur > 1.5 ? Math.min(safeStartSec, songDur - 1) : safeStartSec;
         this.pendingSeekTime = null;
         if (clamped > 0.5) {
           this.lastValidPlaybackPositionSec = clamped;
-          await this.audioEngine.seekToAsync(clamped);
+          await this.audioEngine.seekToAsync(clamped).catch(() => false);
         }
         if (wasPlaying) {
           await this.playLoadedTrack();
         }
+        this.scheduleRustQueueSync(true);
+        this.scheduleUpcomingQueueBuffer(true);
       } catch {
         // leave recovery to standard playback retry
       }

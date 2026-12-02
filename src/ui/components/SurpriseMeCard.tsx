@@ -171,27 +171,27 @@ export const SurpriseMeCard = memo(function SurpriseMeCard({
         className,
       )}
     >
-      {/* Atmospheric Single-Cover Backdrop (pure opacity/scale on GPU) */}
+      {/* Atmospheric Blurred Cover Backdrop (static blur layer, pure opacity/scale on GPU) */}
       {backdropTrack && (
         <div
           className={cn(
             "pointer-events-none absolute inset-0 transition-[transform,opacity] duration-500 ease-out will-change-transform",
-            phase === "idle" && "opacity-30 scale-105 group-hover/surprise:opacity-40 group-hover/surprise:scale-110",
-            phase === "shuffling" && "opacity-25 scale-110",
-            phase === "locked" && "opacity-55 scale-100",
+            phase === "idle" && "opacity-45 scale-115 group-hover/surprise:opacity-55 group-hover/surprise:scale-120",
+            phase === "shuffling" && "opacity-40 scale-120",
+            phase === "locked" && "opacity-65 scale-110",
           )}
         >
           <TrackArtwork
             artworkUrl={backdropTrack.artworkUrl}
             size={360}
             variant="album"
-            className="size-full object-cover"
+            className="size-full object-cover blur-2xl"
           />
         </div>
       )}
 
-      {/* Clean Editorial Scrims + Subtle Primary Accent Glow */}
-      <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black via-black/75 to-black/55" />
+      {/* Frosted Scrims + Subtle Primary Accent Glow */}
+      <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/95 via-black/65 to-black/45" />
       <div
         className={cn(
           "pointer-events-none absolute inset-0 transition-opacity duration-300",
@@ -219,12 +219,12 @@ export const SurpriseMeCard = memo(function SurpriseMeCard({
 
           <span
             className={cn(
-              "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold border transition-colors duration-200 shrink-0",
+              "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold border backdrop-blur-md transition-colors duration-200 shrink-0",
               phase === "locked"
                 ? "bg-primary text-primary-foreground border-primary shadow-sm"
                 : phase === "shuffling"
                   ? "bg-white/15 text-white border-white/25"
-                  : "bg-white/[0.08] text-white/75 border-white/10",
+                  : "bg-white/[0.1] text-white/80 border-white/15",
             )}
           >
             {phase === "shuffling" && (
@@ -300,8 +300,8 @@ export const SurpriseMeCard = memo(function SurpriseMeCard({
                       variant="album"
                       className="size-full object-cover"
                     />
-                    <div className="absolute inset-0 bg-black/25 flex items-center justify-center">
-                      <div className="size-11 rounded-full bg-black/65 border border-white/25 text-white flex items-center justify-center shadow-lg transition-transform duration-300 group-hover/surprise:scale-110 group-hover/surprise:bg-primary group-hover/surprise:text-primary-foreground group-hover/surprise:border-primary">
+                    <div className="absolute inset-0 bg-black/20 flex items-center justify-center">
+                      <div className="size-11 rounded-full bg-black/55 backdrop-blur-md border border-white/25 text-white flex items-center justify-center shadow-lg transition-transform duration-300 group-hover/surprise:scale-110 group-hover/surprise:bg-primary group-hover/surprise:text-primary-foreground group-hover/surprise:border-primary">
                         <ShuffleActiveIcon size={18} />
                       </div>
                     </div>
@@ -341,10 +341,10 @@ export const SurpriseMeCard = memo(function SurpriseMeCard({
                           animate={isWinnerRow ? { scale: [0.97, 1.02, 1] } : { scale: 1 }}
                           transition={{ duration: 0.28, ease: "easeOut" }}
                           className={cn(
-                            "w-full flex items-center gap-3 rounded-2xl p-2.5 border transition-colors duration-200 will-change-transform",
+                            "w-full flex items-center gap-3 rounded-2xl p-2.5 border backdrop-blur-md transition-colors duration-200 will-change-transform",
                             isWinnerRow
-                              ? "bg-black/80 border-primary/80 shadow-[0_12px_30px_rgba(0,0,0,0.65)]"
-                              : "bg-white/[0.06] border-white/10",
+                              ? "bg-black/70 border-primary/80 shadow-[0_12px_30px_rgba(0,0,0,0.65)]"
+                              : "bg-white/[0.08] border-white/15",
                           )}
                         >
                           <TrackArtwork
