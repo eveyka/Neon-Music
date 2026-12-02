@@ -15,6 +15,11 @@ import { createSerialQueue } from "../../internal/asyncQueue";
 import { clearCache, getCachedJson, setCachedJson } from "../../internal/cache";
 import { logInternalDebug, logInternalError, logInternalInfo, logInternalWarn } from "../../internal/logging";
 import { mintPoToken, warmPoToken } from "./poToken";
+import {
+  buildMusicVideoSearchQuery,
+  type MusicVideoCandidate,
+  selectBestMusicVideoCandidate,
+} from "./videoMatch";
 import { AuthExpiredError, DataSource, type StreamData } from "../DataSource";
 import type {
   AccountOption,
@@ -6204,36 +6209,31 @@ export class YouTubeMusicDataSource extends DataSource {
 
   private async resolveMusicVideoIdUncached(yt: Innertube, track: Track): Promise<string> {
     try {
-      const stripDecorations = (s: string) =>
-        s
-          .toLowerCase()
-          .replace(/\([^)]*\)|\[[^\]]*\]/g, " ")
-          .replace(/[^\p{L}\p{N}\s]/gu, " ")
-          .replace(/\s+/g, " ")
-          .trim();
-
-      const coreTitle = track.title
-        ? stripDecorations(track.title) ||
-          track.title
-            .toLowerCase()
-            .replace(/[^\p{L}\p{N}\s]/gu, " ")
-            .replace(/\s+/g, " ")
-            .trim()
-        : "";
-
-      const primaryArtist = (track.artist ?? "").split(/,|&|feat\.|ft\./i)[0]?.trim() ?? "";
-      const query = coreTitle ? `${coreTitle} ${primaryArtist}`.trim() : "";
+      const query = buildMusicVideoSearchQuery({
+        title: track.title ?? "",
+        artist: track.artist,
+      });
 
       // Run WatchNext `getUpNext` only when signed in (unauthenticated YTM omits `counterpart`),
-      // and run it in parallel with video search so there is zero sequential round-trip delay.
+      // and run both YouTube Music + YouTube Web video searches in parallel so we have verified
+      // channel badges and view counts with zero sequential round-trip delay.
       const upNextPromise = this.musicCookie
         ? yt.music.getUpNext(track.id, false).catch(() => null)
         : Promise.resolve(null);
-      const searchPromise = query
+      const musicSearchPromise = query
         ? yt.music.search(query, { type: "video" }).catch(() => null)
         : Promise.resolve(null);
+      const webSearchPromise = query
+        ? this.getWebClient()
+            .then((webYt) => webYt.search(query, { type: "video" }))
+            .catch(() => null)
+        : Promise.resolve(null);
 
-      const [panel, search] = await Promise.all([upNextPromise, searchPromise]);
+      const [panel, musicSearch, webSearch] = await Promise.all([
+        upNextPromise,
+        musicSearchPromise,
+        webSearchPromise,
+      ]);
 
       // Stage 1: Exact YTM Song/Video counterpart via WatchNext/UpNext.
       if (panel) {
@@ -6268,96 +6268,81 @@ export class YouTubeMusicDataSource extends DataSource {
         }
       }
 
-      // Stage 2: Strict YouTube Music video search fallback (already fetched in parallel).
-      if (!coreTitle || !search) {
+      // Stage 2: Merged YTM + YouTube Web search ranked by official/verified channel & view count.
+      if (!query) {
         return track.id;
       }
 
-      const candidates = (search.videos?.contents ?? []).slice(0, 6) as Array<{
+      const candidates: MusicVideoCandidate[] = [];
+
+      const webResults = (webSearch?.results ?? []) as Array<{
+        type?: string;
+        video_id?: string;
         id?: string;
-        title?: string;
-        authors?: Array<{ name?: string }>;
+        title?: { toString(): string } | string;
+        author?: {
+          name?: string;
+          is_verified?: boolean;
+          is_verified_artist?: boolean;
+        };
         duration?: { seconds?: number };
+        view_count?: { toString(): string };
+        short_view_count?: { toString(): string };
+        is_live?: boolean;
+        is_upcoming?: boolean;
       }>;
 
-      const trackTitleLower = track.title.toLowerCase();
-      const titleWords = coreTitle.split(" ").filter((w) => w.length >= 2);
-      const bannedVariants = [
-        "instrumental",
-        "karaoke",
-        "cover",
-        "sped up",
-        "slowed",
-        "reverb",
-        "nightcore",
-        "8d",
-        "lofi",
-        "lo-fi",
-        "tutorial",
-        "reaction",
-        "choreography",
-        "dance practice",
-        "unplugged",
-        "remix",
-        "mashup",
-        "parody",
-      ];
-
-      let bestId: string | undefined;
-      let bestScore = -Infinity;
-
-      for (let i = 0; i < candidates.length; i++) {
-        const c = candidates[i];
-        if (!c?.id || c.id === track.id || !c.title) continue;
-
-        const candLower = c.title.toLowerCase();
-        const candNorm = stripDecorations(c.title);
-
-        // Must match the song title
-        const matchesTitle =
-          candNorm.includes(coreTitle) ||
-          (titleWords.length > 0 && titleWords.every((w) => candNorm.includes(w)));
-        if (!matchesTitle) continue;
-
-        // Reject unwanted variants unless the source track itself has that keyword
-        if (bannedVariants.some((kw) => !trackTitleLower.includes(kw) && candLower.includes(kw))) {
-          continue;
-        }
-
-        // Duration sanity check when both durations are available
-        const candDur = c.duration?.seconds;
-        if (
-          typeof track.durationSec === "number" &&
-          track.durationSec > 0 &&
-          typeof candDur === "number" &&
-          candDur > 0
-        ) {
-          const maxDiff = Math.max(90, track.durationSec * 0.45);
-          if (Math.abs(candDur - track.durationSec) > maxDiff) continue;
-        }
-
-        let score = 10 - i * 2;
-        if (primaryArtist) {
-          const artistLower = primaryArtist.toLowerCase();
-          const authorMatch = c.authors?.some((a) => (a.name ?? "").toLowerCase().includes(artistLower));
-          if (authorMatch || candLower.includes(artistLower)) {
-            score += 50;
-          }
-        }
-        if (candLower.includes("official video") || candLower.includes("official music video") || candLower.includes("music video")) {
-          score += 30;
-        } else if (candLower.includes("official") && !candLower.includes("official audio")) {
-          score += 15;
-        }
-        if (candLower.includes("official audio")) score -= 25;
-        if (candLower.includes("lyrics") || candLower.includes("lyric video")) score -= 15;
-        if (!trackTitleLower.includes("live") && candLower.includes("live")) score -= 20;
-
-        if (score > bestScore) {
-          bestScore = score;
-          bestId = c.id;
-        }
+      let webIdx = 0;
+      for (const item of webResults) {
+        if (!item) continue;
+        const vidId = item.video_id ?? (item.type === "Video" ? item.id : undefined);
+        const title = item.title?.toString()?.trim();
+        if (!vidId || !title) continue;
+        candidates.push({
+          id: vidId,
+          title,
+          authorNames: item.author?.name ? [item.author.name] : [],
+          channelVerified: Boolean(item.author?.is_verified),
+          channelVerifiedArtist: Boolean(item.author?.is_verified_artist),
+          durationSec: item.duration?.seconds,
+          views:
+            this.parseViewCount(item.view_count?.toString()) ??
+            this.parseViewCount(item.short_view_count?.toString()),
+          isLive: Boolean(item.is_live),
+          isUpcoming: Boolean(item.is_upcoming),
+          rankIndex: webIdx++,
+        });
+        if (webIdx >= 10) break;
       }
+
+      const musicResults = ((musicSearch?.videos?.contents ?? []) as Array<MusicItem & {
+        duration?: { seconds?: number };
+        authors?: Array<{ name?: string }>;
+      }>).slice(0, 8);
+
+      for (let i = 0; i < musicResults.length; i++) {
+        const c = musicResults[i];
+        if (!c?.id || !c.title) continue;
+        const viewText = this.getViewCountText(c);
+        candidates.push({
+          id: c.id,
+          title: typeof c.title === "string" ? c.title : c.title.toString(),
+          authorNames: (c.authors ?? []).map((a) => a.name).filter((n): n is string => Boolean(n)),
+          durationSec: c.duration?.seconds,
+          views: this.parseViewCount(viewText),
+          rankIndex: i,
+        });
+      }
+
+      const bestId = selectBestMusicVideoCandidate(
+        {
+          trackId: track.id,
+          title: track.title ?? "",
+          artist: track.artist,
+          durationSec: track.durationSec,
+        },
+        candidates,
+      );
 
       const resolved = bestId || track.id;
       this.musicVideoIdByTrack.set(track.id, resolved);
