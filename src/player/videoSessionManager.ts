@@ -442,10 +442,6 @@ class VideoSessionManager {
     this.isBackgroundAudioHandoff = false;
     this.activeDualAudioStream = null;
     this.resolvedVideoDurationSec = 0;
-    this.setNativeVideoAudioHandoff(false);
-    if (hadExternal) {
-      playerController.setExternalPlaybackClock(null, resumeSong);
-    }
     if (this.videoEl) {
       this.isTearingDown = true;
       const el = this.videoEl;
@@ -462,6 +458,10 @@ class VideoSessionManager {
       } finally {
         this.isTearingDown = false;
       }
+    }
+    this.setNativeVideoAudioHandoff(false);
+    if (hadExternal) {
+      playerController.setExternalPlaybackClock(null, resumeSong);
     }
   }
 

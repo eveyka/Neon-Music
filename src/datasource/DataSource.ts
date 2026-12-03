@@ -81,6 +81,8 @@ export abstract class DataSource {
     durationSec?: number;
   } | null>;
   invalidateStreamUrl?(trackId: string): void;
+  /** Quietly pre-resolves the Official Music Video ID for an audio track during idle playback. */
+  preResolveVideoId?(track: Track): void;
   /**
    * Pre-pays whatever first-play latency can be paid before there is a play — e.g. warming a
    * lazily-created client or a slow one-time attestation. Fire-and-forget: called when the

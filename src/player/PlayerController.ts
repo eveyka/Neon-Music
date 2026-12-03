@@ -726,10 +726,12 @@ export class PlayerController {
               requestIdleCallback(() => {
                 if (this.state.status === "playing" && this.loadedTrackId === track.id) {
                   this.warmNextTrack();
+                  this.dataSource.preResolveVideoId?.(track);
                 }
               }, { timeout: 2000 });
             } else {
               this.warmNextTrack();
+              this.dataSource.preResolveVideoId?.(track);
             }
           }
         }, warmDelay);
@@ -3551,44 +3553,82 @@ export class PlayerController {
     this.audioEngine.setMuted(this.state.muted);
 
     const resumeTrackId = options?.resumeTrackId;
-    if (resumeTrackId && this.backgroundVideoAudioTrackId === resumeTrackId) {
-      // Background had loaded the Video's own audio stream (`stream.audioRawUrl`), so switching
-      // back to Song mode needs to reload the ATV Song track cleanly at `resumeTimeSec`.
-      this.backgroundVideoAudioTrackId = null;
-      this.loadedTrackId = null;
-      this.audioEngine.stop();
-      const targetSec = options?.resumeTimeSec;
-      this.pendingSeekTime =
-        targetSec !== undefined && Number.isFinite(targetSec) ? Math.max(0, targetSec) : null;
-      const track = this.state.currentTrack;
-      if (track && track.id === resumeTrackId) {
-        const shouldPlay = this.state.status === "playing";
-        void this.ensureTrackLoaded(track)
-          .then(() => (shouldPlay ? this.playLoadedTrack() : false))
-          .catch(() => {});
-      }
+    if (resumeTrackId) {
+      void this.resumeSongFromVideoClock(resumeTrackId, options?.resumeTimeSec);
+      return;
+    }
+    this.emit();
+  }
+
+  private async resumeSongFromVideoClock(
+    resumeTrackId: string,
+    targetSec?: number,
+  ): Promise<void> {
+    const track = this.state.currentTrack;
+    if (!track || track.id !== resumeTrackId) {
       this.emit();
       return;
     }
+    const shouldPlay = this.state.status === "playing";
+    const safeTarget =
+      targetSec !== undefined && Number.isFinite(targetSec) ? Math.max(0, targetSec) : undefined;
 
-    if (resumeTrackId && this.loadedTrackId === resumeTrackId) {
-      const songDuration = this.audioEngine.getDuration() || this.state.currentTrack?.durationSec || 0;
-      const targetSec = options?.resumeTimeSec;
-      if (targetSec !== undefined && Number.isFinite(targetSec)) {
-        const clamped =
-          songDuration > 1.5
-            ? Math.min(Math.max(0, targetSec), songDuration - 1)
-            : Math.max(0, targetSec);
+    if (this.backgroundVideoAudioTrackId === resumeTrackId) {
+      // Background had loaded the Video's own audio stream (`stream.audioRawUrl`), so switching
+      // back to Song mode needs to reload the ATV Song track cleanly at `targetSec`.
+      this.backgroundVideoAudioTrackId = null;
+      this.loadedTrackId = null;
+      this.audioEngine.stop();
+    }
+
+    const canReuseLoadedDeck =
+      this.loadedTrackId === resumeTrackId && this.audioEngine.isDeckLoaded(resumeTrackId);
+
+    if (canReuseLoadedDeck) {
+      const songDuration = this.audioEngine.getDuration() || track.durationSec || 0;
+      const clamped =
+        safeTarget !== undefined
+          ? songDuration > 1.5
+            ? Math.min(safeTarget, songDuration - 1)
+            : safeTarget
+          : undefined;
+      if (clamped !== undefined) {
         this.lastValidPlaybackPositionSec = clamped;
-        try {
-          this.audioEngine.seekTo(clamped);
-        } catch {
-          // ignore seek errors when restoring native audio
+        await this.audioEngine.seekToAsync(clamped).catch(() => false);
+      }
+      if (this.state.currentTrack?.id !== resumeTrackId || this.externalClock) return;
+      if (shouldPlay) {
+        const started = await this.playLoadedTrack().catch(() => false);
+        if (started || this.state.currentTrack?.id !== resumeTrackId || this.externalClock) {
+          this.emit();
+          return;
         }
+      } else {
+        this.emit();
+        return;
       }
-      if (this.state.status === "playing") {
-        void this.playLoadedTrack().catch(() => { });
+    }
+
+    // Reload cleanly if deck wasn't loaded, was swapped in background, or AAudio sink expired while paused
+    this.loadedTrackId = null;
+    this.pendingSeekTime = safeTarget ?? null;
+    try {
+      if (usesRustAudioEngine()) {
+        await setOutputDevice(null).catch(() => {});
       }
+      await this.ensureTrackLoaded(track);
+      if (this.state.currentTrack?.id !== resumeTrackId || this.externalClock) return;
+      const songDuration = this.audioEngine.getDuration() || track.durationSec || 0;
+      if (safeTarget !== undefined && safeTarget > 0.5) {
+        const clamped = songDuration > 1.5 ? Math.min(safeTarget, songDuration - 1) : safeTarget;
+        this.lastValidPlaybackPositionSec = clamped;
+        await this.audioEngine.seekToAsync(clamped).catch(() => false);
+      }
+      if (shouldPlay && this.state.currentTrack?.id === resumeTrackId && !this.externalClock) {
+        await this.playLoadedTrack().catch(() => false);
+      }
+    } catch {
+      // ignore
     }
     this.emit();
   }

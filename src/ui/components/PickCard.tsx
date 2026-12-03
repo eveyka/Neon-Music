@@ -105,7 +105,7 @@ export function PickCardInner({
       className={cn(
         // Portrait, centred in the square slot the carousel hands each item. The hit area is
         // the card itself rather than the slot, so the gaps between cards stay dead space.
-        "group/pick relative mx-auto block aspect-[3/4] h-full select-none rounded-2xl text-left",
+        "group/pick relative mx-auto block aspect-[3/4] h-full select-none rounded-2xl text-left [content-visibility:auto] [contain-intrinsic-size:150px_200px]",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
         disabled ? "cursor-default opacity-60" : "cursor-pointer",
       )}

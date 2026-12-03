@@ -38,7 +38,14 @@ const SpeedDialPage = lazy(() =>
   import("./pages/SpeedDialPage").then((m) => ({ default: m.SpeedDialPage })),
 );
 const LyricsView = lazy(() => import("./pages/LyricsView").then((m) => ({ default: m.LyricsView })));
-import { SearchOverlay } from "./components/SearchOverlay";
+const SearchOverlay = lazy(() =>
+  import("./components/SearchOverlay").then((m) => ({ default: m.SearchOverlay })),
+);
+const MobileNowPlayingModal = lazy(() =>
+  import("./components/mobile/MobileNowPlayingModal").then((m) => ({
+    default: m.MobileNowPlayingModal,
+  })),
+);
 import { FloatingTrackLoader } from "./components/player/FloatingTrackLoader";
 import { TrackContextMenuProvider } from "./components/TrackContextMenu";
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -55,7 +62,6 @@ import { useIsMobile } from "./hooks/useIsMobile";
 import { useDynamicArtworkTheme } from "./styles/artworkColor";
 import { MobileBottomNav } from "./components/mobile/MobileBottomNav";
 import { MobilePlayerBar } from "./components/mobile/MobilePlayerBar";
-import { MobileNowPlayingModal } from "./components/mobile/MobileNowPlayingModal";
 
 /** Wide enough for a 44px cover plus breathing room, matching the sidebar rail's feel. */
 const COLLAPSED_QUEUE_WIDTH = 62;
@@ -2467,9 +2473,11 @@ export default function App() {
                 />
               </div>
             </div>
-            <MobileNowPlayingModal
-              onOpenArtist={(artist) => handleNavigateArtist(artist)}
-            />
+            <Suspense fallback={null}>
+              <MobileNowPlayingModal
+                onOpenArtist={(artist) => handleNavigateArtist(artist)}
+              />
+            </Suspense>
           </>
         ) : (
           <div
@@ -2493,22 +2501,26 @@ export default function App() {
         )}
       </div>
       <FloatingTrackLoader />
-      <SearchOverlay
-        isOpen={isSearchOpen && activeTab?.view !== "settings"}
-        activeTabId={activeTabId}
-        searchController={searchController}
-        albums={libraryState.library?.albums ?? []}
-        playlists={libraryState.library?.playlists ?? []}
-          onClose={() => setIsSearchOpen(false)}
-          onDismiss={dismissSearch}
-        onSubmit={handleSearch}
-        onPlayTrack={(track) => void handlePlaySearchTrack(track)}
-        onOpenAlbum={handleNavigateAlbum}
-        onOpenArtist={(artist) => handleNavigateArtist(artist)}
-        onOpenPlaylist={handleNavigatePlaylist}
-        onQueryChange={setOnboardingSearchQuery}
-        onOpenBrowse={handleOpenBrowse}
-      />
+      {isSearchOpen && activeTab?.view !== "settings" && (
+        <Suspense fallback={null}>
+          <SearchOverlay
+            isOpen
+            activeTabId={activeTabId}
+            searchController={searchController}
+            albums={libraryState.library?.albums ?? []}
+            playlists={libraryState.library?.playlists ?? []}
+            onClose={() => setIsSearchOpen(false)}
+            onDismiss={dismissSearch}
+            onSubmit={handleSearch}
+            onPlayTrack={(track) => void handlePlaySearchTrack(track)}
+            onOpenAlbum={handleNavigateAlbum}
+            onOpenArtist={(artist) => handleNavigateArtist(artist)}
+            onOpenPlaylist={handleNavigatePlaylist}
+            onQueryChange={setOnboardingSearchQuery}
+            onOpenBrowse={handleOpenBrowse}
+          />
+        </Suspense>
+      )}
       {loadingScreenState !== "hidden" && (
         <AppLoadingScreen isLeaving={loadingScreenState === "leaving"} />
       )}

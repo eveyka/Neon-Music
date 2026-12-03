@@ -6186,6 +6186,24 @@ export class YouTubeMusicDataSource extends DataSource {
    * from YouTube Music's WatchNext/UpNext `counterpart` field (the same mechanism YTM's
    * Song/Video toggle uses), cached per track.
    */
+  preResolveVideoId(track: Track): void {
+    if (!track?.id || track.source === "local") return;
+    if (this.musicVideoIdByTrack.has(track.id) || this.musicVideoIdInFlight.has(track.id)) return;
+    const isAtvArtwork = !track.artworkUrl || track.artworkUrl.includes("googleusercontent.com");
+    if (!isAtvArtwork) {
+      this.musicVideoIdByTrack.set(track.id, track.id);
+      return;
+    }
+    const label: ClientLabel =
+      (usesAuthenticatedStreaming() && Boolean(this.musicCookie)) ||
+      (Boolean(this.musicClientPromise) && !this.downloadClientPromise)
+        ? "music"
+        : "download";
+    void this.getClient(label)
+      .then((yt) => this.resolveMusicVideoId(yt, track))
+      .catch(() => {});
+  }
+
   private resolveMusicVideoId(yt: Innertube, track: Track): Promise<string> {
     const cached = this.musicVideoIdByTrack.get(track.id);
     if (cached) return Promise.resolve(cached);
@@ -6215,18 +6233,22 @@ export class YouTubeMusicDataSource extends DataSource {
       });
 
       // Run WatchNext `getUpNext` only when signed in (unauthenticated YTM omits `counterpart`),
-      // and run both YouTube Music + YouTube Web video searches in parallel so we have verified
-      // channel badges and view counts with zero sequential round-trip delay.
+      // and run both YouTube Music + YouTube Web video searches in parallel with a 2.5s cap so
+      // slow networks never stall Video mode switching.
+      const withSearchTimeout = <T,>(promise: Promise<T>): Promise<T | null> =>
+        Promise.race([
+          promise.catch(() => null),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500)),
+        ]);
+
       const upNextPromise = this.musicCookie
-        ? yt.music.getUpNext(track.id, false).catch(() => null)
+        ? withSearchTimeout(yt.music.getUpNext(track.id, false))
         : Promise.resolve(null);
       const musicSearchPromise = query
-        ? yt.music.search(query, { type: "video" }).catch(() => null)
+        ? withSearchTimeout(yt.music.search(query, { type: "video" }))
         : Promise.resolve(null);
       const webSearchPromise = query
-        ? this.getWebClient()
-            .then((webYt) => webYt.search(query, { type: "video" }))
-            .catch(() => null)
+        ? withSearchTimeout(this.getWebClient().then((webYt) => webYt.search(query, { type: "video" })))
         : Promise.resolve(null);
 
       const [panel, musicSearch, webSearch] = await Promise.all([

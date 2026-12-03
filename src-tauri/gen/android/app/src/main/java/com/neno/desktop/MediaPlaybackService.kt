@@ -79,17 +79,27 @@ class MediaPlaybackService : Service() {
         var isInAppVideoMode: Boolean = false
 
         @Volatile
+        var lastVideoModeExitMs: Long = 0L
+
+        @Volatile
         var instance: MediaPlaybackService? = null
             private set
 
         fun onExitInAppVideoMode() {
             isInAppVideoMode = false
+            lastVideoModeExitMs = SystemClock.elapsedRealtime()
             val svc = instance ?: return
             if (isPlaybackActive) {
+                svc.lastPlayStartTime = lastVideoModeExitMs
                 svc.resumeHandler.post {
                     try {
-                        if (!svc.hasAudioFocus && !svc.isSystemInCallMode() && !svc.isCallOngoing) {
-                            svc.requestAudioFocus()
+                        if (!svc.isSystemInCallMode() && !svc.isCallOngoing) {
+                            svc.pausedDueToInterruption = false
+                            svc.isInterruptedByAudioFocus = false
+                            svc.isInterruptedByBluetoothShift = false
+                            if (!svc.hasAudioFocus) {
+                                svc.requestAudioFocus()
+                            }
                         }
                         svc.acquireWakeLock()
                         svc.syncServiceKeepalive()
@@ -329,8 +339,8 @@ class MediaPlaybackService : Service() {
                 hasAudioFocus = false
                 lastInterruptionDispatchMs = SystemClock.elapsedRealtime()
                 val inCall = isSystemInCallMode()
-                if (isInAppVideoMode && !inCall) {
-                    // Ignore focus loss caused by our own unmuted WebView <video>
+                if ((isInAppVideoMode || SystemClock.elapsedRealtime() - lastVideoModeExitMs < 1200L) && !inCall) {
+                    // Ignore focus loss caused by our own unmuted WebView <video> or its teardown
                     return@OnAudioFocusChangeListener
                 }
                 if (inCall) {
@@ -364,8 +374,8 @@ class MediaPlaybackService : Service() {
                 hasAudioFocus = false
                 lastInterruptionDispatchMs = SystemClock.elapsedRealtime()
                 val inCall = isSystemInCallMode()
-                if (isInAppVideoMode && !inCall && !isCallOngoing) {
-                    // Ignore focus loss caused by our own unmuted WebView <video>
+                if ((isInAppVideoMode || SystemClock.elapsedRealtime() - lastVideoModeExitMs < 1200L) && !inCall && !isCallOngoing) {
+                    // Ignore focus loss caused by our own unmuted WebView <video> or its teardown
                     return@OnAudioFocusChangeListener
                 }
                 if (inCall || isCallOngoing) {

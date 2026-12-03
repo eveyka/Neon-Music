@@ -273,11 +273,16 @@ export function Layout({
           {!isMobile && ambientArtwork ? (
             <span
               key={ambientArtwork}
-              className="pointer-events-none absolute inset-x-0 top-0 h-[22rem] overflow-hidden [mask-image:linear-gradient(to_bottom,background_25%,transparent)] rounded-tl-lg transform-gpu will-change-transform"
+              className="pointer-events-none absolute inset-x-0 top-0 h-[22rem] overflow-hidden [mask-image:linear-gradient(to_bottom,background_25%,transparent)] rounded-tl-lg transform-gpu will-change-transform [contain:strict]"
               aria-hidden="true"
               data-fx="ambient"
             >
-              <span className="absolute -inset-x-1/4 -top-1/2 bottom-0 opacity-40 blur-[24px] saturate-[1.6] transform-gpu translate-z-0">
+              <span
+                className={cn(
+                  "absolute -inset-x-1/4 -top-1/2 bottom-0 opacity-40 transform-gpu translate-z-0",
+                  isMobile ? "blur-[16px] saturate-[1.25]" : "blur-[24px] saturate-[1.6]",
+                )}
+              >
                 <TrackArtwork
                   className="size-full"
                   size={120}

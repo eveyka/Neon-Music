@@ -136,7 +136,7 @@ const QueueRow = memo(function QueueRow({
         // via --slot-shift to open a clear insertion gap at the drop position.
         isDragged
           ? "z-30 bg-card/95 backdrop-blur-md ring-1 ring-primary/60 shadow-[0_14px_34px_rgba(0,0,0,0.55),0_0_20px_rgba(255,0,51,0.18)] scale-[1.02] [transform:translateY(var(--drag-translation,0px))]"
-          : "transition-[transform,background-color] duration-150 ease-out hover:bg-card/70 active:bg-card [transform:translateY(var(--slot-shift,0px))]",
+          : "[content-visibility:auto] [contain-intrinsic-size:auto_56px] transition-[transform,background-color] duration-150 ease-out hover:bg-card/70 active:bg-card [transform:translateY(var(--slot-shift,0px))]",
         collapsed ? "justify-center" : isMobile ? "gap-2.5 px-3 py-2" : "gap-1",
         // The stop marker has to read without hovering, so it draws a rule under the row —
         // the queue visibly ends here. Suppressed while a drop indicator owns the bottom edge.

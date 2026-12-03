@@ -52,9 +52,23 @@ const MiniPlayerProgress = memo(function MiniPlayerProgress({
       }
     };
 
-    update();
-    const interval = setInterval(update, isPlaying ? 500 : 1000);
-    return () => clearInterval(interval);
+    let interval: ReturnType<typeof setInterval> | null = null;
+    const syncTimer = () => {
+      if (interval !== null) {
+        clearInterval(interval);
+        interval = null;
+      }
+      if (typeof document !== "undefined" && document.hidden) return;
+      update();
+      interval = setInterval(update, isPlaying ? 500 : 1000);
+    };
+
+    syncTimer();
+    document.addEventListener("visibilitychange", syncTimer);
+    return () => {
+      document.removeEventListener("visibilitychange", syncTimer);
+      if (interval !== null) clearInterval(interval);
+    };
   }, [trackId, isPlaying]);
 
   return (
