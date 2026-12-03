@@ -138,18 +138,20 @@ class VideoSessionManager {
           : this.resolvedVideoDurationSec) || getPlayerState().currentTrack?.durationSec || 0;
       this.isBackgroundAudioHandoff = true;
       this.externalClockActiveForTrack = null;
-      this.setNativeVideoAudioHandoff(false);
       if (this.videoEl && !this.videoEl.paused) {
         this.videoEl.pause();
       }
+      this.setNativeVideoAudioHandoff(false);
       void playerController.handoffVideoAudioToBackground(
         trackId,
-        {
-          url: audioUrl,
-          mimeType: stream.audioRawUrl ? (stream.audioMimeType ?? "audio/mp4") : stream.mimeType,
-          cookie: stream.cookie,
-          contentLength: stream.audioRawUrl ? stream.audioContentLength : undefined,
-        },
+        stream.audioRawUrl
+          ? {
+              url: stream.audioRawUrl,
+              mimeType: stream.audioMimeType ?? "audio/mp4",
+              cookie: stream.cookie,
+              contentLength: stream.audioContentLength,
+            }
+          : null,
         vidDuration,
         currentPos,
       );

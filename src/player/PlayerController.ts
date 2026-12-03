@@ -3640,7 +3640,7 @@ export class PlayerController {
    */
   async handoffVideoAudioToBackground(
     trackId: string,
-    source: { url: string; mimeType: string; cookie?: string; contentLength?: number },
+    source: { url: string; mimeType: string; cookie?: string; contentLength?: number } | null,
     videoDurationSec: number,
     startTimeSec: number,
   ): Promise<void> {
@@ -3648,14 +3648,7 @@ export class PlayerController {
     if (!track || track.id !== trackId) return;
 
     this.externalClock = null;
-    this.backgroundVideoAudioTrackId = trackId;
     const wasPlaying = this.state.status === "playing";
-    // Pause any stale Song deck position without tearing down BackgroundQueueManager mid-minimize,
-    // and keep Android MediaPlaybackService notified while the handoff loads.
-    this.audioEngine.setMuted(true);
-    this.audioEngine.pause();
-    this.loadedTrackId = null;
-
     const safeStartSec =
       Number.isFinite(startTimeSec) && startTimeSec > 0
         ? videoDurationSec > 1.5
@@ -3664,11 +3657,52 @@ export class PlayerController {
         : 0;
     if (safeStartSec > 0) {
       this.lastValidPlaybackPositionSec = safeStartSec;
+    }
+
+    // Fast path: if the Song deck is already loaded in Rust (the common Song -> Video -> Minimize
+    // path), resume it directly without any network round-trip while Android is backgrounding.
+    if (this.loadedTrackId === trackId && this.audioEngine.isDeckLoaded(trackId)) {
+      this.backgroundVideoAudioTrackId = null;
+      this.audioEngine.setMuted(this.state.muted);
+      this.emit();
+      try {
+        const songDur = this.audioEngine.getDuration() || track.durationSec || 0;
+        const clamped =
+          songDur > 1.5 ? Math.min(safeStartSec, songDur - 1) : safeStartSec;
+        if (clamped > 0.5) {
+          this.lastValidPlaybackPositionSec = clamped;
+          await this.audioEngine.seekToAsync(clamped).catch(() => false);
+        }
+        if (this.state.currentTrack?.id !== trackId || this.externalClock) return;
+        if (wasPlaying) {
+          const started = await this.playLoadedTrack().catch(() => false);
+          if (started) {
+            this.scheduleRustQueueSync(true);
+            this.scheduleUpcomingQueueBuffer(true);
+            this.emit();
+            return;
+          }
+        } else {
+          this.emit();
+          return;
+        }
+      } catch {
+        // Fall through to full reload below if the paused deck/sink needs recovery
+      }
+    }
+
+    this.backgroundVideoAudioTrackId = source ? trackId : null;
+    this.loadedTrackId = null;
+    this.audioEngine.setMuted(this.state.muted);
+    if (safeStartSec > 0) {
       this.pendingSeekTime = safeStartSec;
     }
     this.emit();
 
     try {
+      if (!source) {
+        throw new Error("No separate video audio stream; using Song audio");
+      }
       await this.audioEngine.loadTrack(
         trackId,
         undefined,
@@ -3700,24 +3734,30 @@ export class PlayerController {
         }
       }
       if (wasPlaying) {
-        await this.playLoadedTrack();
+        const started = await this.playLoadedTrack().catch(() => false);
+        if (!started) {
+          throw new Error("Video audio stream failed to start output sink");
+        }
       }
       this.scheduleRustQueueSync(true);
       this.scheduleUpcomingQueueBuffer(true);
       this.emit();
     } catch (error) {
-      if (this.state.currentTrack?.id !== trackId || this.backgroundVideoAudioTrackId !== trackId) {
+      if (this.state.currentTrack?.id !== trackId || this.externalClock) {
         return;
       }
-      logInternalWarn("PlayerController.handoffVideoAudioToBackground failed, falling back to Song audio", {
+      logInternalWarn("PlayerController.handoffVideoAudioToBackground falling back to Song audio", {
         trackId,
         error: error instanceof Error ? error.message : String(error),
       });
       this.backgroundVideoAudioTrackId = null;
       this.loadedTrackId = null;
       try {
+        if (usesRustAudioEngine()) {
+          await setOutputDevice(null).catch(() => {});
+        }
         await this.ensureTrackLoaded(track);
-        if (this.state.currentTrack?.id !== trackId) return;
+        if (this.state.currentTrack?.id !== trackId || this.externalClock) return;
         this.audioEngine.setMuted(this.state.muted);
         const songDur = this.audioEngine.getDuration() || track.durationSec || 0;
         const clamped =
@@ -3727,8 +3767,8 @@ export class PlayerController {
           this.lastValidPlaybackPositionSec = clamped;
           await this.audioEngine.seekToAsync(clamped).catch(() => false);
         }
-        if (wasPlaying) {
-          await this.playLoadedTrack();
+        if (wasPlaying && !this.externalClock && this.state.currentTrack?.id === trackId) {
+          await this.playLoadedTrack().catch(() => false);
         }
         this.scheduleRustQueueSync(true);
         this.scheduleUpcomingQueueBuffer(true);
