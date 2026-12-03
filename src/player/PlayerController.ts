@@ -546,6 +546,8 @@ export class PlayerController {
         if (shufflePlaylist && this.isPlaylistMode) {
           this.shuffleEnabled = true;
           this.queue.shuffleAll(this.queue.queuedManually);
+        } else if (this.shuffleEnabled && this.queue.all.length > 1) {
+          this.queue.shuffleRemaining(this.queue.queuedManually);
         }
       }
       this.setState({
@@ -934,7 +936,9 @@ export class PlayerController {
   setPlaybackOrderMode(mode: PlaybackOrderMode): void {
     this.playbackOrderMode = mode;
     this.setState({ playbackOrderMode: mode });
-    this.scheduleRustQueueSync(false);
+    this.warmNextTrack();
+    this.scheduleRustQueueSync(true);
+    this.scheduleUpcomingQueueBuffer(true);
   }
 
   isShuffleEnabled(): boolean {
@@ -942,34 +946,40 @@ export class PlayerController {
   }
 
   /**
-   * Turns shuffle on or off, reordering what has not played yet.
+   * Turns shuffle on or off, reordering what has not played yet across any active queue
+   * (playlist, album, home carousel, or radio).
    *
    * Only the *remaining* queue is touched — history stays as it happened, and hand-queued
    * tracks keep their position, because someone who explicitly said "play this next" did not
    * ask for it to be moved. Turning shuffle off restores the collection's original order rather
    * than leaving the shuffled arrangement frozen in place.
-   *
-   * Enabling shuffles whenever no un-shuffle snapshot exists, even if the flag already read
-   * "on": a freshly loaded playlist behind a stale persisted flag used to skip the reorder
-   * here, so "Shuffle" picked a random start track and left the rest in playlist order.
    */
   setShuffleEnabled(enabled: boolean): void {
     this.shuffleEnabled = enabled;
 
-    if (this.isPlaylistMode) {
+    if (this.queue.all.length > 1) {
       if (!enabled) {
-        this.queue.restoreOriginalOrder(this.queue.queuedManually);
+        if (this.queue.canRestoreOriginalOrder) {
+          this.queue.restoreOriginalOrder(this.queue.queuedManually);
+        }
       } else if (!this.queue.canRestoreOriginalOrder) {
-        this.queue.shuffleRemaining(this.queue.queuedManually);
+        if (this.queue.remainingAutomatic > 1) {
+          this.queue.shuffleRemaining(this.queue.queuedManually);
+        } else if (this.isPlaylistMode) {
+          this.queue.shuffleAll(this.queue.queuedManually);
+        }
       }
     }
 
     logInternalInfo("PlayerController.setShuffleEnabled", {
       enabled,
       isPlaylistMode: this.isPlaylistMode,
+      queueLength: this.queue.all.length,
     });
     this.setState({ shuffleEnabled: enabled });
-    this.scheduleRustQueueSync(false);
+    this.warmNextTrack();
+    this.scheduleRustQueueSync(true);
+    this.scheduleUpcomingQueueBuffer(true);
   }
 
   toggleShuffle(): void {
@@ -1900,6 +1910,9 @@ export class PlayerController {
       this.queue.replaceAutomaticUpcoming(recommendations);
     } else {
       this.queue.appendAutomaticTracks(recommendations);
+    }
+    if (this.shuffleEnabled && this.queue.remainingAutomatic > 1) {
+      this.queue.shuffleRemaining(this.queue.queuedManually);
     }
     logInternalInfo("PlayerController.primeRadioQueue success", {
       seedTrackId: seed.id,

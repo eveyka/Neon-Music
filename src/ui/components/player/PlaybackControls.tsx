@@ -91,13 +91,23 @@ export function PlaybackControls({ extraControlsAlwaysVisible = true }: Playback
       >
         <button
           type="button"
-          className={cn(CONTROL_BUTTON, isShuffled && "text-primary hover:text-primary")}
+          className={cn(
+            CONTROL_BUTTON,
+            "relative",
+            isShuffled && "text-primary bg-primary/10 hover:text-primary",
+          )}
           onClick={handleShuffleToggle}
           aria-pressed={isShuffled}
           aria-label={isShuffled ? "Turn off shuffle" : "Shuffle"}
           title={isShuffled ? "Shuffle is on" : "Shuffle"}
         >
           {isShuffled ? <ShuffleActiveIcon size={20} /> : <ShuffleIcon size={20} />}
+          {isShuffled && (
+            <span
+              aria-hidden="true"
+              className="absolute bottom-1 size-1 rounded-full bg-primary"
+            />
+          )}
         </button>
       </div>
 
@@ -156,8 +166,13 @@ export function PlaybackControls({ extraControlsAlwaysVisible = true }: Playback
       >
         <button
           type="button"
-          className={cn(CONTROL_BUTTON, isOrderActive && "text-primary hover:text-primary")}
+          className={cn(
+            CONTROL_BUTTON,
+            "relative",
+            isOrderActive && "text-primary bg-primary/10 hover:text-primary",
+          )}
           onClick={handlePlaybackOrderCycle}
+          aria-pressed={isOrderActive}
           aria-label={orderLabel}
           title={orderLabel}
         >
@@ -167,6 +182,12 @@ export function PlaybackControls({ extraControlsAlwaysVisible = true }: Playback
             <RepeatActiveIcon size={20} />
           ) : (
             <RepeatIcon size={20} />
+          )}
+          {isOrderActive && (
+            <span
+              aria-hidden="true"
+              className="absolute bottom-1 size-1 rounded-full bg-primary"
+            />
           )}
         </button>
       </div>

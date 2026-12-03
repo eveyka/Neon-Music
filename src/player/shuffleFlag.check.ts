@@ -104,11 +104,20 @@ const sortedIds = (order: string) => order.split(",").sort().join(",");
   equal(ids(controller), "a,b,c,d,e,f", "disable rebuilds the original order");
 }
 
-// Non-playlist queues stay untouched by the toggle, as before.
+// Radio/non-playlist queues also respect the shuffle toggle and restore original order when disabled.
 {
-  const controller = make(true, false);
-  controller.setShuffleEnabled(true);
-  equal(ids(controller), "a,b,c,d,e,f", "single-track/radio mode ignores the shuffle toggle");
+  const controller = make(false, false);
+  const before = ids(controller);
+  check(
+    Array.from({ length: 10 }, () => {
+      controller.setShuffleEnabled(false);
+      controller.setShuffleEnabled(true);
+      return ids(controller);
+    }).some((order) => order !== before),
+    "radio/non-playlist mode shuffles upcoming tracks when enabled",
+  );
+  controller.setShuffleEnabled(false);
+  equal(ids(controller), "a,b,c,d,e,f", "radio/non-playlist mode restores original order when disabled");
 }
 
 console.log("shuffleFlag: ok");

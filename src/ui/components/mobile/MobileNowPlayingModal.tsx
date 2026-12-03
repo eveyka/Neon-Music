@@ -2322,12 +2322,21 @@ export function MobileNowPlayingModal({
                         onTouchStart={(e) => e.stopPropagation()}
                         onTouchEnd={(e) => e.stopPropagation()}
                         className={cn(
-                          "flex size-11 items-center justify-center transition-all active:scale-85 duration-100 ease-out",
-                          isShuffle ? "text-white" : "text-white/70 hover:text-white",
+                          "relative flex size-11 items-center justify-center rounded-full transition-all active:scale-85 duration-150 ease-out",
+                          isShuffle
+                            ? "text-primary bg-white/[0.14] shadow-xs"
+                            : "text-white/65 hover:text-white hover:bg-white/[0.06]",
                         )}
-                        aria-label="Shuffle"
+                        aria-pressed={isShuffle}
+                        aria-label={isShuffle ? "Shuffle is on" : "Turn on shuffle"}
                       >
-                        {isShuffle ? <ShuffleActiveIcon size={24} /> : <ShuffleIcon size={24} />}
+                        {isShuffle ? <ShuffleActiveIcon size={23} /> : <ShuffleIcon size={23} />}
+                        {isShuffle && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute bottom-1.5 size-1 rounded-full bg-primary"
+                          />
+                        )}
                       </button>
 
                       {/* Skip Previous */}
@@ -2391,19 +2400,32 @@ export function MobileNowPlayingModal({
                         onTouchStart={(e) => e.stopPropagation()}
                         onTouchEnd={(e) => e.stopPropagation()}
                         className={cn(
-                          "flex size-11 items-center justify-center transition-all active:scale-85 duration-100 ease-out",
+                          "relative flex size-11 items-center justify-center rounded-full transition-all active:scale-85 duration-150 ease-out",
                           isRepeatAll || isRepeatOne
-                            ? "text-white"
-                            : "text-white/70 hover:text-white",
+                            ? "text-primary bg-white/[0.14] shadow-xs"
+                            : "text-white/65 hover:text-white hover:bg-white/[0.06]",
                         )}
-                        aria-label="Repeat mode"
+                        aria-pressed={isRepeatAll || isRepeatOne}
+                        aria-label={
+                          isRepeatOne
+                            ? "Repeat current song"
+                            : isRepeatAll
+                              ? "Repeat all songs"
+                              : "Repeat off"
+                        }
                       >
                         {isRepeatOne ? (
-                          <RepeatOneActiveIcon size={24} />
+                          <RepeatOneActiveIcon size={23} />
                         ) : isRepeatAll ? (
-                          <RepeatActiveIcon size={24} />
+                          <RepeatActiveIcon size={23} />
                         ) : (
-                          <RepeatIcon size={24} />
+                          <RepeatIcon size={23} />
+                        )}
+                        {(isRepeatAll || isRepeatOne) && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute bottom-1.5 size-1 rounded-full bg-primary"
+                          />
                         )}
                       </button>
                     </div>
