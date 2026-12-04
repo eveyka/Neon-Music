@@ -540,6 +540,12 @@ export function MobileNowPlayingModal({
   const [showQualityMenu, setShowQualityMenu] = useState(false);
   const [showVideoControls, setShowVideoControls] = useState(true);
   const [isVideoFullscreen, setIsVideoFullscreen] = useState(false);
+  const [isVideoZoomedFill, setIsVideoZoomedFill] = useState(false);
+  const [pinchScale, setPinchScale] = useState(1);
+  const [zoomToastLabel, setZoomToastLabel] = useState<string | null>(null);
+  const zoomToastTimerRef = useRef<number | null>(null);
+  const pinchStartDistRef = useRef<number | null>(null);
+  const pinchActiveRef = useRef(false);
   const videoControlsTimerRef = useRef<number | null>(null);
   const modalVideoHostRef = useRef<HTMLDivElement | null>(null);
   const ambientCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -850,6 +856,11 @@ export function MobileNowPlayingModal({
   // Switch Android orientation & immersive bars only when entering/exiting Landscape Fullscreen
   useEffect(() => {
     const active = Boolean(isOpen && audioMode === "video" && isVideoFullscreen);
+    if (!active) {
+      setIsVideoZoomedFill(false);
+      setPinchScale(1);
+      setZoomToastLabel(null);
+    }
     if (wasVideoFullscreenRef.current !== active) {
       wasVideoFullscreenRef.current = active;
       (window as unknown as { AndroidMediaBridge?: { setVideoFullscreen?: (l: boolean) => void } })
@@ -876,7 +887,9 @@ export function MobileNowPlayingModal({
     videoSessionManager.setModalHost(
       modalVideoHostRef.current,
       isVideoFullscreen
-        ? "size-full object-contain bg-black pointer-events-none"
+        ? isVideoZoomedFill
+          ? "size-full object-cover bg-black pointer-events-none"
+          : "size-full object-contain bg-black pointer-events-none"
         : "size-full object-cover scale-[1.02] bg-black pointer-events-none",
     );
     return () => {
@@ -888,10 +901,12 @@ export function MobileNowPlayingModal({
     if (!showModalVideo) return;
     videoSessionManager.updateModalHostClassName(
       isVideoFullscreen
-        ? "size-full object-contain bg-black pointer-events-none"
+        ? isVideoZoomedFill
+          ? "size-full object-cover bg-black pointer-events-none"
+          : "size-full object-contain bg-black pointer-events-none"
         : "size-full object-cover scale-[1.02] bg-black pointer-events-none",
     );
-  }, [showModalVideo, isVideoFullscreen]);
+  }, [showModalVideo, isVideoFullscreen, isVideoZoomedFill]);
 
   // Live YouTube Ambient Light: samples current video frames onto a 48x27 GPU-blurred canvas
   // surrounding top, bottom, left, and right of the video stage (~18fps, 0% CPU when hidden or fullscreen).
@@ -1200,24 +1215,85 @@ export function MobileNowPlayingModal({
     [currentTrack, playerController, audioMode],
   );
 
-  const handleArtworkTouchStart = useCallback((e: React.TouchEvent<HTMLDivElement>) => {
-    e.stopPropagation();
-    if (e.touches.length === 0) return;
-    artworkTouchStartRef.current = {
-      x: e.touches[0].clientX,
-      y: e.touches[0].clientY,
-      time: Date.now(),
-    };
+  const showZoomBadge = useCallback((label: string) => {
+    setZoomToastLabel(label);
+    if (zoomToastTimerRef.current !== null) {
+      window.clearTimeout(zoomToastTimerRef.current);
+    }
+    zoomToastTimerRef.current = window.setTimeout(() => {
+      setZoomToastLabel(null);
+    }, 1100);
   }, []);
 
-  const handleArtworkTouchMove = useCallback((e: React.TouchEvent<HTMLDivElement>) => {
-    e.stopPropagation();
-  }, []);
+  const handleArtworkTouchStart = useCallback(
+    (e: React.TouchEvent<HTMLDivElement>) => {
+      e.stopPropagation();
+      if (e.touches.length === 2 && audioMode === "video" && isVideoFullscreen) {
+        pinchActiveRef.current = true;
+        artworkTouchStartRef.current = null;
+        pinchStartDistRef.current = Math.hypot(
+          e.touches[0].clientX - e.touches[1].clientX,
+          e.touches[0].clientY - e.touches[1].clientY,
+        );
+        return;
+      }
+      if (e.touches.length === 0 || pinchActiveRef.current) return;
+      artworkTouchStartRef.current = {
+        x: e.touches[0].clientX,
+        y: e.touches[0].clientY,
+        time: Date.now(),
+      };
+    },
+    [audioMode, isVideoFullscreen],
+  );
+
+  const handleArtworkTouchMove = useCallback(
+    (e: React.TouchEvent<HTMLDivElement>) => {
+      e.stopPropagation();
+      if (e.touches.length === 2 && audioMode === "video" && isVideoFullscreen) {
+        const dist = Math.hypot(
+          e.touches[0].clientX - e.touches[1].clientX,
+          e.touches[0].clientY - e.touches[1].clientY,
+        );
+        if (!pinchStartDistRef.current) {
+          pinchActiveRef.current = true;
+          artworkTouchStartRef.current = null;
+          pinchStartDistRef.current = dist;
+          return;
+        }
+        const ratio = dist / pinchStartDistRef.current;
+        setPinchScale(Math.min(1.22, Math.max(0.84, ratio)));
+        if (ratio >= 1.14 && !isVideoZoomedFill) {
+          setIsVideoZoomedFill(true);
+          setPinchScale(1);
+          pinchStartDistRef.current = dist;
+          showZoomBadge("Zoomed to fill");
+        } else if (ratio <= 0.88 && isVideoZoomedFill) {
+          setIsVideoZoomedFill(false);
+          setPinchScale(1);
+          pinchStartDistRef.current = dist;
+          showZoomBadge("Original");
+        }
+      }
+    },
+    [audioMode, isVideoFullscreen, isVideoZoomedFill, showZoomBadge],
+  );
 
   const handleArtworkTouchEnd = useCallback(
     (e: React.TouchEvent<HTMLDivElement>) => {
       e.stopPropagation();
       lastArtworkTouchTimeRef.current = Date.now();
+      if (pinchActiveRef.current) {
+        if (e.touches.length < 2) {
+          pinchStartDistRef.current = null;
+          setPinchScale(1);
+        }
+        if (e.touches.length === 0) {
+          pinchActiveRef.current = false;
+        }
+        artworkTouchStartRef.current = null;
+        return;
+      }
       if (!artworkTouchStartRef.current || e.changedTouches.length === 0) return;
 
       const touch = e.changedTouches[0];
@@ -1925,8 +2001,22 @@ export function MobileNowPlayingModal({
                     >
                       {audioMode === "video" ? (
                         videoStream && videoStream.trackId === currentTrack?.id && !videoError ? (
-                          <div className="relative size-full bg-black">
-                            <div ref={modalVideoHostRef} className="size-full bg-black" />
+                          <div className="relative size-full bg-black overflow-hidden">
+                            <div
+                              ref={modalVideoHostRef}
+                              style={{
+                                transform:
+                                  isVideoFullscreen && pinchScale !== 1
+                                    ? `scale(${pinchScale})`
+                                    : undefined,
+                              }}
+                              className="size-full bg-black transition-transform duration-150 ease-out will-change-transform"
+                            />
+                            {isVideoFullscreen && zoomToastLabel && (
+                              <div className="pointer-events-none absolute top-6 left-1/2 -translate-x-1/2 z-30 rounded-full bg-black/75 border border-white/15 px-3.5 py-1 text-xs font-semibold text-white shadow-lg backdrop-blur-md">
+                                {zoomToastLabel}
+                              </div>
+                            )}
                             {!videoFrameReady && (
                               <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black">
                                 <TrackArtwork
@@ -2006,6 +2096,7 @@ export function MobileNowPlayingModal({
                                   onClick={() => {
                                     setShowQualityMenu(false);
                                     setShowVideoControls(true);
+                                    setQueueSheetState("collapsed");
                                     setIsVideoFullscreen((prev) => !prev);
                                   }}
                                   className={cn(
@@ -2795,8 +2886,8 @@ export function MobileNowPlayingModal({
           </div>
         )}
 
-        {/* ── UP NEXT QUEUE BOTTOM SHEET (Only in Audio Mode) ── */}
-        {audioMode === "audio" && (
+        {/* ── UP NEXT QUEUE BOTTOM SHEET (Audio & Non-Fullscreen Video Mode) ── */}
+        {(audioMode === "audio" || (audioMode === "video" && !isVideoFullscreen)) && (
           <div
             ref={sheetRef}
             style={{

@@ -330,6 +330,27 @@ export function attachMseVideo(opts: AttachMseVideoOptions): () => void {
             }
           }
 
+          // Signal endOfStream once the final video (+ audio) segment has been appended so
+          // Chromium fires the HTMLVideoElement "ended" event for auto-next.
+          const lastVideoIdx = videoSidx.segments.length - 1;
+          const lastAudioIdx = audioSidx ? audioSidx.segments.length - 1 : -1;
+          const allTailAppended =
+            vEnd >= lastVideoIdx &&
+            appendedVideoSegs.has(lastVideoIdx) &&
+            (!hasDualAudio || !audioSidx || appendedAudioSegs.has(lastAudioIdx));
+          if (
+            allTailAppended &&
+            mediaSource.readyState === "open" &&
+            !videoSb.updating &&
+            (!audioSb || !audioSb.updating)
+          ) {
+            try {
+              mediaSource.endOfStream();
+            } catch {
+              // ignore if SourceBuffer transitioned concurrently
+            }
+          }
+
           // Trim far-behind segments (> 30s old) to keep RAM small
           if (targetTime > 35) {
             const removeEnd = Math.floor(targetTime - 30);

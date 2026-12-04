@@ -50,6 +50,8 @@ class VideoSessionManager {
   private externalClockActiveForTrack: string | null = null;
   private isBackgroundAudioHandoff = false;
   private handoffTimeSec = 0;
+  private pendingQualitySeekSec: number | null = null;
+  private endedDispatchedForTrack: string | null = null;
   private resolvedVideoDurationSec = 0;
   private activeDualAudioStream: ActiveVideoStream | null = null;
 
@@ -83,6 +85,9 @@ class VideoSessionManager {
     playerController.setExternalPlaybackClock({
       trackId: stream.trackId,
       getCurrentTime: () => {
+        if (this.pendingQualitySeekSec !== null) {
+          return this.pendingQualitySeekSec;
+        }
         if (
           !this.isBackgroundAudioHandoff &&
           this.videoEl &&
@@ -235,6 +240,7 @@ class VideoSessionManager {
         if (
           !this.isTearingDown &&
           !this.isBackgroundAudioHandoff &&
+          this.pendingQualitySeekSec === null &&
           this.snapshot.isVideoMode &&
           el.readyState >= 1 &&
           Number.isFinite(el.currentTime) &&
@@ -271,15 +277,18 @@ class VideoSessionManager {
         }
       });
       el.addEventListener("ended", () => {
+        const activeId = getPlayerState().currentTrack?.id;
         if (
           this.isTearingDown ||
           !this.snapshot.isVideoMode ||
-          !this.externalClockActiveForTrack ||
-          this.externalClockActiveForTrack !== getPlayerState().currentTrack?.id
+          !activeId ||
+          this.snapshot.videoStream?.trackId !== activeId ||
+          this.endedDispatchedForTrack === activeId
         ) {
           return;
         }
-        playerController.handleVideoEnded(this.externalClockActiveForTrack);
+        this.endedDispatchedForTrack = activeId;
+        playerController.handleVideoEnded(activeId);
       });
       el.addEventListener("error", () => {
         if (this.isTearingDown) return;
@@ -388,9 +397,15 @@ class VideoSessionManager {
 
   setPreferredQuality(quality: number | undefined) {
     if (this.snapshot.preferredQuality === quality) return;
-    if (this.videoEl && this.videoEl.readyState >= 1 && Number.isFinite(this.videoEl.currentTime)) {
-      this.handoffTimeSec = Math.max(0, this.videoEl.currentTime);
-    }
+    const livePos =
+      this.videoEl &&
+      this.videoEl.readyState >= 1 &&
+      Number.isFinite(this.videoEl.currentTime) &&
+      this.videoEl.currentTime > 0.5
+        ? this.videoEl.currentTime
+        : Math.max(0, this.handoffTimeSec, playerController.getCurrentTime());
+    this.handoffTimeSec = livePos;
+    this.pendingQualitySeekSec = livePos > 0.5 ? livePos : null;
     this.update({ preferredQuality: quality });
     const track = getPlayerState().currentTrack;
     if (this.snapshot.isVideoMode && track) {
@@ -413,6 +428,8 @@ class VideoSessionManager {
     }
 
     this.handoffTimeSec = 0;
+    this.pendingQualitySeekSec = null;
+    this.endedDispatchedForTrack = null;
     this.teardownPlayback();
     this.update({
       videoStream: null,
@@ -442,6 +459,8 @@ class VideoSessionManager {
     const hadExternal = Boolean(this.externalClockActiveForTrack);
     this.externalClockActiveForTrack = null;
     this.isBackgroundAudioHandoff = false;
+    this.pendingQualitySeekSec = null;
+    this.endedDispatchedForTrack = null;
     this.activeDualAudioStream = null;
     this.resolvedVideoDurationSec = 0;
     if (this.videoEl) {
@@ -555,14 +574,19 @@ class VideoSessionManager {
         audioMimeType: stream.audioMimeType,
         trackId: stream.trackId,
         cookie: stream.cookie,
-        getAudioTime: () =>
-          hasOwnAudio && this.externalClockActiveForTrack === stream.trackId
+        getAudioTime: () => {
+          if (this.pendingQualitySeekSec !== null) {
+            return this.pendingQualitySeekSec;
+          }
+          return hasOwnAudio && this.externalClockActiveForTrack === stream.trackId
             ? (this.videoEl && this.videoEl.readyState >= 1 && Number.isFinite(this.videoEl.currentTime)
                 ? this.videoEl.currentTime
                 : this.handoffTimeSec)
-            : Math.max(0, playerController.getCurrentTime() || this.handoffTimeSec),
+            : Math.max(0, playerController.getCurrentTime() || this.handoffTimeSec);
+        },
         isPlaying: () => getPlayerState().status === "playing",
         onFrameReady: () => {
+          this.pendingQualitySeekSec = null;
           if (hasOwnAudio) {
             if (typeof document !== "undefined" && document.hidden) {
               const audioUrl = stream.audioRawUrl ?? stream.rawUrl;
@@ -602,7 +626,9 @@ class VideoSessionManager {
           this.update({ videoFrameReady: true });
         },
         onFallbackNeeded: () => {
-          const fallbackPos = Math.max(0, playerController.getCurrentTime() || this.handoffTimeSec);
+          const fallbackPos =
+            this.pendingQualitySeekSec ?? Math.max(0, playerController.getCurrentTime() || this.handoffTimeSec);
+          this.pendingQualitySeekSec = null;
           this.activeDualAudioStream = null;
           this.isBackgroundAudioHandoff = false;
           this.externalClockActiveForTrack = null;
@@ -615,7 +641,9 @@ class VideoSessionManager {
           }
         },
         onError: (msg) => {
-          const fallbackPos = Math.max(0, playerController.getCurrentTime() || this.handoffTimeSec);
+          const fallbackPos =
+            this.pendingQualitySeekSec ?? Math.max(0, playerController.getCurrentTime() || this.handoffTimeSec);
+          this.pendingQualitySeekSec = null;
           this.activeDualAudioStream = null;
           this.isBackgroundAudioHandoff = false;
           const hadClock = Boolean(this.externalClockActiveForTrack);
@@ -631,7 +659,9 @@ class VideoSessionManager {
         },
       });
     } else {
-      const startPos = Math.max(0, playerController.getCurrentTime() || this.handoffTimeSec);
+      const startPos =
+        this.pendingQualitySeekSec ?? Math.max(0, playerController.getCurrentTime() || this.handoffTimeSec);
+      this.pendingQualitySeekSec = null;
       this.activeDualAudioStream = null;
       this.isBackgroundAudioHandoff = false;
       this.externalClockActiveForTrack = null;
@@ -648,7 +678,7 @@ class VideoSessionManager {
   private syncPlaybackState() {
     const el = this.videoEl;
     if (!el || !this.snapshot.isVideoMode || !this.snapshot.videoStream) return;
-    if (this.isBackgroundAudioHandoff) return;
+    if (this.isBackgroundAudioHandoff || this.pendingQualitySeekSec !== null) return;
     if (this.activeDualAudioStream && this.externalClockActiveForTrack !== this.activeDualAudioStream.trackId) {
       return;
     }
@@ -670,7 +700,7 @@ class VideoSessionManager {
     this.syncTimer = window.setInterval(() => {
       const el = this.videoEl;
       if (!el || !this.snapshot.isVideoMode || !this.snapshot.videoStream) return;
-      if (this.isBackgroundAudioHandoff) return;
+      if (this.isBackgroundAudioHandoff || this.pendingQualitySeekSec !== null) return;
       if (ownAudio && this.externalClockActiveForTrack !== this.activeDualAudioStream?.trackId) {
         // Still resolving/seeking initial video frame while Song audio keeps playing smoothly
         return;
@@ -712,10 +742,26 @@ class VideoSessionManager {
         }
       }
 
-      if (isPlaying && el.paused && el.readyState >= 2) {
+      if (isPlaying && el.paused && el.readyState >= 2 && !el.ended) {
         void el.play().catch(() => {});
       } else if (!isPlaying && !el.paused) {
         el.pause();
+      }
+
+      if (
+        ownAudio &&
+        isPlaying &&
+        !el.seeking &&
+        el.readyState >= 1 &&
+        Number.isFinite(el.duration) &&
+        el.duration > 5 &&
+        (el.ended || el.currentTime >= el.duration - 0.25)
+      ) {
+        const activeId = getPlayerState().currentTrack?.id;
+        if (activeId && this.snapshot.videoStream?.trackId === activeId && this.endedDispatchedForTrack !== activeId) {
+          this.endedDispatchedForTrack = activeId;
+          playerController.handleVideoEnded(activeId);
+        }
       }
     }, 300);
   }
