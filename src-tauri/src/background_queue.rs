@@ -885,8 +885,8 @@ fn spawn_background_prewarm(
     let app_clone = app.clone();
     let inner_clone = Arc::clone(inner);
     tauri::async_runtime::spawn(async move {
-        // Let the freshly started active track pull its initial audio chunks first.
-        tokio::time::sleep(Duration::from_millis(850)).await;
+        // Let the freshly started active track pull its initial audio chunks first, then prewarm quickly for mobile networks.
+        tokio::time::sleep(Duration::from_millis(450)).await;
         if !is_generation_current(&inner_clone, expected_seq) || is_android_app_in_foreground() {
             return;
         }

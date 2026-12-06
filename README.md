@@ -8,8 +8,8 @@
   </p>
 
   <p>
-    <a href="https://github.com/eveyka/Neon-Music/releases/tag/v1.2.16">
-      <img src="https://img.shields.io/badge/Release-v1.2.16-ff1744?style=for-the-badge&logo=android&logoColor=white" alt="Latest Release v1.2.16" />
+    <a href="https://github.com/eveyka/Neon-Music/releases/tag/v1.2.17">
+      <img src="https://img.shields.io/badge/Release-v1.2.17-ff1744?style=for-the-badge&logo=android&logoColor=white" alt="Latest Release v1.2.17" />
     </a>
     <a href="https://github.com/eveyka/Neon-Music/releases">
       <img src="https://img.shields.io/badge/Platforms-Android%20%7C%20iOS%20%7C%20Desktop-4f46e5?style=for-the-badge" alt="Supported Platforms" />
@@ -23,7 +23,7 @@
   </p>
 
   <p>
-    <a href="#-downloads--installation"><strong>Download APK (v1.2.16)</strong></a> •
+    <a href="#-downloads--installation"><strong>Download APK (v1.2.17)</strong></a> •
     <a href="#-interface-showcase"><strong>Screenshots</strong></a> •
     <a href="#-whats-new--core-features"><strong>Features</strong></a> •
     <a href="#%EF%B8%8F-architecture--tech-stack"><strong>Architecture</strong></a> •
@@ -139,7 +139,7 @@
 ## ✨ What's New & Core Features
 
 > [!TIP]
-> **v1.2.16 Highlight:** Removed `REQUEST_INSTALL_PACKAGES` and the in-app APK installer so Android & Play Protect scanners stay clean (in-app updates now open the GitHub Release download directly in your browser), while keeping the same `CN=Neon Music` release signing key for seamless updates.
+> **v1.2.17 Highlight:** Added a zero-permission **Unrestricted background battery** shortcut in Settings → Playback on Android (with clear guidance for Xiaomi/Vivo/Oppo/Samsung battery savers), faster background prewarm (`450ms`), and clean APK permissions (`REQUEST_INSTALL_PACKAGES` removed).
 
 <table>
   <tr>
@@ -184,14 +184,14 @@
 
 ## 📥 Downloads & Installation
 
-Get the latest **v1.2.16** builds from the **[GitHub Releases Page](https://github.com/eveyka/Neon-Music/releases/tag/v1.2.16)**:
+Get the latest **v1.2.17** builds from the **[GitHub Releases Page](https://github.com/eveyka/Neon-Music/releases/tag/v1.2.17)**:
 
 | Platform | Package | Size | Notes |
 | :--- | :--- | :--- | :--- |
-| **Android (ARM64)** | [**`Neno-Music-v1.2.16-arm64-v8a.apk`**](https://github.com/eveyka/Neon-Music/releases/download/v1.2.16/Neno-Music-v1.2.16-arm64-v8a.apk) | `11.6 MB` | **Recommended** for all modern Android phones |
-| **Android (Universal)** | [**`Neno-Music-v1.2.16-universal.apk`**](https://github.com/eveyka/Neon-Music/releases/download/v1.2.16/Neno-Music-v1.2.16-universal.apk) | `36.3 MB` | All-in-one APK for every Android CPU architecture |
-| **Android (ARMv7 32-bit)** | [**`Neno-Music-v1.2.16-armeabi-v7a.apk`**](https://github.com/eveyka/Neon-Music/releases/download/v1.2.16/Neno-Music-v1.2.16-armeabi-v7a.apk) | `10.2 MB` | Optimized for older 32-bit Android devices |
-| **Android (x86_64)** | [**`Neno-Music-v1.2.16-x86_64.apk`**](https://github.com/eveyka/Neon-Music/releases/download/v1.2.16/Neno-Music-v1.2.16-x86_64.apk) | `11.3 MB` | Emulators & x86_64 Android tablets / ChromeOS |
+| **Android (ARM64)** | [**`Neno-Music-v1.2.17-arm64-v8a.apk`**](https://github.com/eveyka/Neon-Music/releases/download/v1.2.17/Neno-Music-v1.2.17-arm64-v8a.apk) | `11.6 MB` | **Recommended** for all modern Android phones |
+| **Android (Universal)** | [**`Neno-Music-v1.2.17-universal.apk`**](https://github.com/eveyka/Neon-Music/releases/download/v1.2.17/Neno-Music-v1.2.17-universal.apk) | `36.3 MB` | All-in-one APK for every Android CPU architecture |
+| **Android (ARMv7 32-bit)** | [**`Neno-Music-v1.2.17-armeabi-v7a.apk`**](https://github.com/eveyka/Neon-Music/releases/download/v1.2.17/Neno-Music-v1.2.17-armeabi-v7a.apk) | `10.2 MB` | Optimized for older 32-bit Android devices |
+| **Android (x86_64)** | [**`Neno-Music-v1.2.17-x86_64.apk`**](https://github.com/eveyka/Neon-Music/releases/download/v1.2.17/Neno-Music-v1.2.17-x86_64.apk) | `11.3 MB` | Emulators & x86_64 Android tablets / ChromeOS |
 | **Desktop & iOS** | [**Browse All Releases**](https://github.com/eveyka/Neon-Music/releases) | — | Windows, macOS, Linux, and iOS builds across releases |
 
 > [!IMPORTANT]

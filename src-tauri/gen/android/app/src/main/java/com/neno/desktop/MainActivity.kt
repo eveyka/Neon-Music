@@ -633,6 +633,46 @@ class MainActivity : TauriActivity() {
         fun getDeviceAbis(): String {
             return android.os.Build.SUPPORTED_ABIS.joinToString(",")
         }
+
+        @JavascriptInterface
+        fun isIgnoringBatteryOptimizations(): Boolean {
+            if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.M) {
+                return true
+            }
+            return try {
+                val pm = activity.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
+                pm?.isIgnoringBatteryOptimizations(activity.packageName) == true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun openBatteryOptimizationSettings(): Boolean {
+            return try {
+                activity.runOnUiThread {
+                    try {
+                        val appDetailsIntent = android.content.Intent(
+                            android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            android.net.Uri.parse("package:${activity.packageName}")
+                        ).apply {
+                            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        activity.startActivity(appDetailsIntent)
+                    } catch (_: Throwable) {
+                        val batteryIntent = android.content.Intent(
+                            android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS
+                        ).apply {
+                            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        activity.startActivity(batteryIntent)
+                    }
+                }
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
     }
 
     fun clearGoogleSession() {
