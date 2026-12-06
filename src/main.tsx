@@ -63,50 +63,66 @@ void applyNativeWindowControls();
 void hydrateMainWindowGeometry().then(restoreMainWindowGeometry).catch((error) => {
   logInternalError("mainWindowGeometry.restore failed", error);
 });
+// Visual & playback-critical settings hydrate immediately; non-UI/background settings
+// hydrate after first paint so boot IPC does not contend with React's initial render.
 void Promise.all([
   hydratePaperPcMode(),
   hydrateRenderEffects(),
   hydrateTheme(),
   hydrateAdaptiveTheme(),
-  hydrateAutoDownloadLiked(),
-  hydrateDownloadedPlaylists(),
   hydrateWindowControlSettings(),
-  hydrateMediaSessionSettings(),
-  hydrateMiniPlayerSettings(),
   hydratePlayerControlSettings(),
   hydrateQueuePanelSettings(),
-  hydrateTraySettings(),
   hydrateAudioQualitySettings(),
   hydrateAudioEngineMode(),
-  // Rust starts flat every launch, so the stored curve has to be pushed back down.
-  hydrateEqualizer(),
-  hydrateHiddenPlaylists(),
-  // Same reason: a fresh Rust process opens the OS default device until told otherwise.
-  hydrateOutputDevice(),
   hydrateYouTubeAccountSettings(),
-  hydrateDiscordSettings(),
   hydrateSidebarSettings(),
-  hydrateKeyboardShortcuts(),
   hydrateToolbarItemSettings(),
   hydrateHomeSectionSettings(),
   hydratePlaybackSettings(),
   hydratePlayHistory(),
-  // Read synchronously from local storage at boot, so this only backfills a machine whose
-  // local storage was cleared — it takes effect from the next launch.
-  hydrateSessionRestoreSetting(),
 ]).catch((error) => {
-  logInternalError("settings hydration failed", error);
+  logInternalError("critical settings hydration failed", error);
 });
 
-// Initialize Discord RPC (non-blocking)
-logInternalInfo("[Discord RPC] Initializing Discord RPC service");
-try {
-  void DiscordRpcService.init().catch((error) => {
-    logInternalError("[Discord RPC] initialization error", error);
+window.setTimeout(() => {
+  void Promise.all([
+    hydrateAutoDownloadLiked(),
+    hydrateDownloadedPlaylists(),
+    hydrateMediaSessionSettings(),
+    hydrateMiniPlayerSettings(),
+    hydrateTraySettings(),
+    // Rust starts flat every launch, so the stored curve has to be pushed back down.
+    hydrateEqualizer(),
+    hydrateHiddenPlaylists(),
+    // Same reason: a fresh Rust process opens the OS default device until told otherwise.
+    hydrateOutputDevice(),
+    hydrateDiscordSettings(),
+    hydrateKeyboardShortcuts(),
+    // Read synchronously from local storage at boot, so this only backfills a machine whose
+    // local storage was cleared — it takes effect from the next launch.
+    hydrateSessionRestoreSetting(),
+  ]).catch((error) => {
+    logInternalError("deferred settings hydration failed", error);
   });
-} catch (error) {
-  logInternalError("[Discord RPC] failed to initialize", error);
-}
+
+  // Initialize Discord RPC (non-blocking, deferred past first paint)
+  logInternalInfo("[Discord RPC] Initializing Discord RPC service");
+  try {
+    void DiscordRpcService.init().catch((error) => {
+      logInternalError("[Discord RPC] initialization error", error);
+    });
+  } catch (error) {
+    logInternalError("[Discord RPC] failed to initialize", error);
+  }
+
+  /*
+   * Local folders are watched for the whole session. The event carries no detail on purpose —
+   * a rescan is cheap and precisely diffing renames, temp files and write-then-replace editors
+   * would be far more code for the same visible result.
+   */
+  syncLocalAudioWatcher();
+}, 800);
 
 window.addEventListener("error", (event) => {
   logInternalError("window.error", event.error ?? event.message, {
@@ -133,11 +149,5 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   </React.StrictMode>,
 );
 
-/*
- * Local folders are watched for the whole session. The event carries no detail on purpose —
- * a rescan is cheap and precisely diffing renames, temp files and write-then-replace editors
- * would be far more code for the same visible result.
- */
-syncLocalAudioWatcher();
 void listen("local-audio-changed", () => notifyLocalPlaylistsChanged());
 

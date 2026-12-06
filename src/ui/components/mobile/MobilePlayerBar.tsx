@@ -132,7 +132,7 @@ export function MobilePlayerBarInner({ onOpenNowPlaying, className }: MobilePlay
           animate={{ y: 0, opacity: 1 }}
           exit={{ y: 20, opacity: 0 }}
           className={cn(
-            "relative w-full rounded-2xl overflow-hidden bg-[#18181b]/95 backdrop-blur-xl border border-white/10 px-3 py-2.5 shadow-[0_8px_32px_rgba(0,0,0,0.6)] flex items-center justify-between gap-3",
+            "relative w-full rounded-2xl overflow-hidden bg-[#18181b]/95 border border-white/10 px-3 py-2.5 shadow-[0_8px_32px_rgba(0,0,0,0.6)] flex items-center justify-between gap-3",
             className,
           )}
         >

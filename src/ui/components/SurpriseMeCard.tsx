@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { cn } from "@/lib/utils";
 import { PlayActiveIcon, ShuffleActiveIcon } from "@/ui/icons";
+import { getVideoArtworkFallback } from "../../datasource/youtube/artwork";
 import type { Track } from "../../datasource/types";
 import { getPlayerState } from "../../player/playerStore";
 import { TrackArtwork } from "./TrackArtwork";
@@ -15,11 +16,18 @@ interface SurpriseMeCardProps {
   className?: string;
 }
 
-const REEL_SLOTS = 7;
-const REEL_ROW_HEIGHT = 148;
-const SHUFFLE_DURATION_MS = 740;
-const LOCK_MIN_REVEAL_MS = 380;
-const REEL_EASE: [number, number, number, number] = [0.12, 0.98, 0.24, 1];
+const REEL_SLOTS = 9;
+const REEL_ROW_HEIGHT = 204;
+const SHUFFLE_DURATION_MS = 1100;
+const LOCK_SETTLE_BEFORE_PLAY_MS = 260;
+const LOCK_MIN_REVEAL_MS = 420;
+const REEL_EASE: [number, number, number, number] = [0.16, 1, 0.3, 1];
+
+function getTrackPosterUrl(track: Track): string | undefined {
+  const raw = track.artworkUrl?.trim();
+  if (raw) return raw;
+  return getVideoArtworkFallback(track.id);
+}
 
 function shuffleWithWinnerFirst(tracks: readonly Track[], winner: Track): Track[] {
   const rest = tracks.filter((t) => t.id !== winner.id);
@@ -67,6 +75,7 @@ export const SurpriseMeCard = memo(function SurpriseMeCard({
   const timersRef = useRef<number[]>([]);
   const isMountedRef = useRef(true);
   const rollInFlightRef = useRef(false);
+  const reelSettledRef = useRef(false);
 
   const clearAllTimers = useCallback(() => {
     for (const id of timersRef.current) {
@@ -83,12 +92,15 @@ export const SurpriseMeCard = memo(function SurpriseMeCard({
     };
   }, [clearAllTimers]);
 
-  // Pick up to 3 distinct covers for the clean fanned album deck in idle state.
+  // Pick up to 3 distinct covers (preferring tracks with valid artwork) for the idle deck.
   const deckTracks = useMemo(() => {
     if (tracks.length === 0) return [];
     const seen = new Set<string>();
     const unique: Track[] = [];
-    for (const t of tracks) {
+    const withArt = tracks.filter((t) => Boolean(getTrackPosterUrl(t)));
+    const source = withArt.length > 0 ? [...withArt, ...tracks] : tracks;
+
+    for (const t of source) {
       if (!seen.has(t.id)) {
         seen.add(t.id);
         unique.push(t);
@@ -98,63 +110,82 @@ export const SurpriseMeCard = memo(function SurpriseMeCard({
     return Array.from({ length: 3 }, (_, idx) => unique[idx % unique.length]);
   }, [tracks]);
 
-  const finishRoll = useCallback(
-    (winner: Track) => {
+  const finishRollAfterSettle = useCallback(
+    (winner: Track, immediate = false) => {
       const shuffledQueue = shuffleWithWinnerFirst(tracks, winner);
-      const playPromise = Promise.resolve(onPlayTrack(winner, shuffledQueue));
-      const minHoldPromise = new Promise<void>((resolve) => {
-        const id = window.setTimeout(resolve, LOCK_MIN_REVEAL_MS);
-        timersRef.current.push(id);
-      });
-      const maxHoldPromise = new Promise<void>((resolve) => {
-        const id = window.setTimeout(resolve, 950);
-        timersRef.current.push(id);
-      });
+      const settleDelay = immediate ? 0 : LOCK_SETTLE_BEFORE_PLAY_MS;
 
-      void Promise.all([minHoldPromise, Promise.race([playPromise, maxHoldPromise])]).then(() => {
+      const playTimer = window.setTimeout(() => {
         if (!isMountedRef.current) return;
-        rollInFlightRef.current = false;
-        setPhase("idle");
-        setWinnerTrack(null);
-        setReelTracks([]);
-      });
+        const playPromise = Promise.resolve(onPlayTrack(winner, shuffledQueue));
+        const minHoldPromise = new Promise<void>((resolve) => {
+          const id = window.setTimeout(resolve, LOCK_MIN_REVEAL_MS);
+          timersRef.current.push(id);
+        });
+        const maxHoldPromise = new Promise<void>((resolve) => {
+          const id = window.setTimeout(resolve, 950);
+          timersRef.current.push(id);
+        });
+
+        void Promise.all([minHoldPromise, Promise.race([playPromise, maxHoldPromise])]).then(() => {
+          if (!isMountedRef.current) return;
+          rollInFlightRef.current = false;
+          setPhase("idle");
+          setWinnerTrack(null);
+          setReelTracks([]);
+        });
+      }, settleDelay);
+      timersRef.current.push(playTimer);
     },
     [onPlayTrack, tracks],
   );
 
+  const handleReelAnimationComplete = useCallback(() => {
+    if (reelSettledRef.current || !isMountedRef.current || !winnerTrack) return;
+    reelSettledRef.current = true;
+    clearAllTimers();
+    setPhase("locked");
+    finishRollAfterSettle(winnerTrack, false);
+  }, [clearAllTimers, finishRollAfterSettle, winnerTrack]);
+
   const handleShufflePlay = useCallback(() => {
     if (tracks.length === 0 || rollInFlightRef.current) return;
     rollInFlightRef.current = true;
+    reelSettledRef.current = false;
     clearAllTimers();
 
     const activeId = getPlayerState().currentTrack?.id;
     const { winner, reel } = buildReelSequence(tracks, activeId);
 
-    // Pre-warm audio stream immediately on tap so playback starts cleanly on lock
+    // Pre-warm audio stream immediately on tap so playback starts smoothly after animation
     onWarmTrack?.(winner);
     setWinnerTrack(winner);
     setReelTracks(reel);
 
     if (prefersReducedMotion || tracks.length === 1) {
+      reelSettledRef.current = true;
       setPhase("locked");
-      finishRoll(winner);
+      finishRollAfterSettle(winner, true);
       return;
     }
 
     setPhase("shuffling");
 
-    const lockTimer = window.setTimeout(() => {
-      if (!isMountedRef.current) return;
+    // Safety fallback in case motion's onAnimationComplete is interrupted
+    const fallbackTimer = window.setTimeout(() => {
+      if (reelSettledRef.current || !isMountedRef.current) return;
+      reelSettledRef.current = true;
       setPhase("locked");
-      finishRoll(winner);
-    }, SHUFFLE_DURATION_MS);
-    timersRef.current.push(lockTimer);
-  }, [tracks, clearAllTimers, onWarmTrack, prefersReducedMotion, finishRoll]);
+      finishRollAfterSettle(winner, false);
+    }, SHUFFLE_DURATION_MS + 120);
+    timersRef.current.push(fallbackTimer);
+  }, [tracks, clearAllTimers, onWarmTrack, prefersReducedMotion, finishRollAfterSettle]);
 
   if (tracks.length === 0) return null;
 
   const isBusy = phase !== "idle";
   const backdropTrack = winnerTrack ?? deckTracks[0];
+  const backdropPoster = backdropTrack ? getTrackPosterUrl(backdropTrack) : undefined;
 
   return (
     <button
@@ -164,107 +195,115 @@ export const SurpriseMeCard = memo(function SurpriseMeCard({
       aria-label={`Surprise Me — ${tracks.length} songs ready to shuffle and play`}
       className={cn(
         "group/surprise relative w-[84vw] max-w-[340px] aspect-[4/5] min-h-[340px] shrink-0 snap-center",
-        "rounded-3xl overflow-hidden bg-neutral-950 border border-white/[0.1] shadow-2xl",
-        "select-none cursor-pointer text-left transition-[transform,border-color] duration-300 ease-out will-change-transform",
-        "hover:border-white/[0.24] active:scale-[0.985] disabled:cursor-default",
+        "rounded-3xl overflow-hidden bg-neutral-950 border shadow-2xl",
+        phase === "locked"
+          ? "border-primary/60 shadow-[0_20px_50px_rgba(0,0,0,0.85)]"
+          : "border-white/[0.1] hover:border-white/[0.24]",
+        "select-none cursor-pointer text-left transition-[transform,border-color,box-shadow] duration-300 ease-out will-change-transform",
+        "active:scale-[0.985] disabled:cursor-default",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
         className,
       )}
     >
-      {/* Atmospheric Blurred Cover Backdrop (static blur layer, pure opacity/scale on GPU) */}
+      {/* Atmospheric Blurred Cover Backdrop */}
       {backdropTrack && (
         <div
           className={cn(
             "pointer-events-none absolute inset-0 transition-[transform,opacity] duration-500 ease-out will-change-transform",
-            phase === "idle" && "opacity-45 scale-115 group-hover/surprise:opacity-55 group-hover/surprise:scale-120",
-            phase === "shuffling" && "opacity-40 scale-120",
-            phase === "locked" && "opacity-65 scale-110",
+            phase === "idle" && "opacity-50 scale-115 group-hover/surprise:opacity-65 group-hover/surprise:scale-120",
+            phase === "shuffling" && "opacity-45 scale-120",
+            phase === "locked" && "opacity-75 scale-110",
           )}
         >
           <TrackArtwork
-            artworkUrl={backdropTrack.artworkUrl}
+            artworkUrl={backdropPoster}
             size={360}
+            loading="eager"
+            retryOnError
             variant="album"
             className="size-full object-cover blur-2xl"
           />
         </div>
       )}
 
-      {/* Frosted Scrims + Subtle Primary Accent Glow */}
-      <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/95 via-black/65 to-black/45" />
+      {/* Frosted Scrims + Primary Accent Glow */}
+      <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/95 via-black/55 to-black/40" />
       <div
         className={cn(
-          "pointer-events-none absolute inset-0 transition-opacity duration-300",
-          "bg-[radial-gradient(circle_at_50%_48%,hsl(var(--primary)/0.22)_0%,transparent_62%)]",
-          phase === "idle" ? "opacity-55 group-hover/surprise:opacity-90" : "opacity-100",
+          "pointer-events-none absolute inset-0 transition-opacity duration-500",
+          "bg-[radial-gradient(circle_at_50%_48%,hsl(var(--primary)/0.28)_0%,transparent_64%)]",
+          phase === "idle" ? "opacity-55 group-hover/surprise:opacity-95" : "opacity-100",
         )}
       />
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/25 to-transparent"
+        className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/30 to-transparent"
       />
 
       {/* Foreground Content */}
-      <div className="relative size-full p-5 sm:p-6 flex flex-col justify-between">
+      <div className="relative size-full p-4 sm:p-5 flex flex-col justify-between">
         {/* Top Header */}
         <div className="flex items-start justify-between gap-2">
           <div>
-            <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-white/55">
+            <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-white/60">
               Surprise Mix
             </p>
-            <h3 className="text-xl sm:text-2xl font-bold tracking-tight text-white leading-tight mt-0.5">
+            <h3 className="text-xl sm:text-2xl font-black tracking-tight text-white leading-tight mt-0.5">
               Surprise Me
             </h3>
           </div>
 
           <span
             className={cn(
-              "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold border backdrop-blur-md transition-colors duration-200 shrink-0",
+              "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold border backdrop-blur-md transition-all duration-300 shrink-0",
               phase === "locked"
-                ? "bg-primary text-primary-foreground border-primary shadow-sm"
+                ? "bg-primary text-primary-foreground border-primary shadow-md"
                 : phase === "shuffling"
                   ? "bg-white/15 text-white border-white/25"
-                  : "bg-white/[0.1] text-white/80 border-white/15",
+                  : "bg-white/[0.1] text-white/85 border-white/15",
             )}
           >
             {phase === "shuffling" && (
               <span className="size-1.5 rounded-full bg-primary animate-pulse" />
             )}
             {phase === "shuffling"
-              ? "Shuffling"
+              ? "Picking…"
               : phase === "locked"
                 ? "Playing"
                 : `${tracks.length} tracks`}
           </span>
         </div>
 
-        {/* Center Stage: Fanned Album Stack (Idle) -> Smooth Slot Reel (Shuffling / Locked) */}
-        <div className="relative flex-1 flex items-center justify-center my-2 overflow-hidden">
-          <AnimatePresence mode="wait" initial={false}>
+        {/* Center Stage: Bigger Fanned Song Deck (Idle) <-> Smooth Large-Card Reel (Shuffling/Locked) */}
+        <div className="relative flex-1 min-h-[204px] my-1 overflow-hidden">
+          <AnimatePresence initial={false}>
             {phase === "idle" ? (
               <motion.div
                 key="idle-deck"
-                initial={{ opacity: 0, scale: 0.94 }}
+                initial={{ opacity: 0, scale: 0.96 }}
                 animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.92 }}
-                transition={{ duration: 0.18, ease: "easeOut" }}
-                className="relative flex items-center justify-center w-full h-[148px]"
+                exit={{ opacity: 0, scale: 0.94, transition: { duration: 0.14, ease: "easeOut" } }}
+                transition={{ duration: 0.24, ease: "easeOut" }}
+                className="absolute inset-0 flex items-center justify-center"
               >
                 {/* Left Fanned Card */}
                 {deckTracks[1] && (
                   <div
                     className={cn(
-                      "absolute size-[104px] sm:size-[112px] rounded-2xl overflow-hidden border border-white/15 shadow-xl bg-neutral-900",
-                      "-translate-x-7 -rotate-8 scale-[0.9] opacity-65 transition-transform duration-300 ease-out will-change-transform",
-                      "group-hover/surprise:-translate-x-9 group-hover/surprise:-rotate-12 group-hover/surprise:opacity-80",
+                      "absolute size-[138px] sm:size-[152px] rounded-2xl overflow-hidden border border-white/15 shadow-xl bg-neutral-900",
+                      "-translate-x-10 sm:-translate-x-12 -rotate-9 scale-[0.9] opacity-75 transition-all duration-300 ease-out will-change-transform",
+                      "group-hover/surprise:-translate-x-13 sm:group-hover/surprise:-translate-x-15 group-hover/surprise:-rotate-12 group-hover/surprise:opacity-90",
                     )}
                   >
                     <TrackArtwork
-                      artworkUrl={deckTracks[1].artworkUrl}
-                      size={160}
+                      artworkUrl={getTrackPosterUrl(deckTracks[1])}
+                      size={200}
+                      loading="eager"
+                      retryOnError
                       variant="album"
                       className="size-full object-cover"
                     />
+                    <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/45 via-transparent to-transparent" />
                   </div>
                 )}
 
@@ -272,38 +311,49 @@ export const SurpriseMeCard = memo(function SurpriseMeCard({
                 {deckTracks[2] && (
                   <div
                     className={cn(
-                      "absolute size-[104px] sm:size-[112px] rounded-2xl overflow-hidden border border-white/15 shadow-xl bg-neutral-900",
-                      "translate-x-7 rotate-8 scale-[0.9] opacity-65 transition-transform duration-300 ease-out will-change-transform",
-                      "group-hover/surprise:translate-x-9 group-hover/surprise:rotate-12 group-hover/surprise:opacity-80",
+                      "absolute size-[138px] sm:size-[152px] rounded-2xl overflow-hidden border border-white/15 shadow-xl bg-neutral-900",
+                      "translate-x-10 sm:translate-x-12 rotate-9 scale-[0.9] opacity-75 transition-all duration-300 ease-out will-change-transform",
+                      "group-hover/surprise:translate-x-13 sm:group-hover/surprise:translate-x-15 group-hover/surprise:rotate-12 group-hover/surprise:opacity-90",
                     )}
                   >
                     <TrackArtwork
-                      artworkUrl={deckTracks[2].artworkUrl}
-                      size={160}
+                      artworkUrl={getTrackPosterUrl(deckTracks[2])}
+                      size={200}
+                      loading="eager"
+                      retryOnError
                       variant="album"
                       className="size-full object-cover"
                     />
+                    <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/45 via-transparent to-transparent" />
                   </div>
                 )}
 
-                {/* Center Hero Card */}
+                {/* Center Hero Song Card */}
                 {deckTracks[0] && (
                   <div
                     className={cn(
-                      "relative z-10 size-[118px] sm:size-[126px] rounded-2xl overflow-hidden border border-white/25 shadow-[0_18px_36px_rgba(0,0,0,0.65)] bg-neutral-900",
+                      "relative z-10 size-[164px] sm:size-[180px] rounded-2xl overflow-hidden border border-white/25 shadow-[0_20px_44px_rgba(0,0,0,0.75)] bg-neutral-900",
                       "transition-transform duration-300 ease-out will-change-transform group-hover/surprise:scale-[1.04]",
                     )}
                   >
                     <TrackArtwork
-                      artworkUrl={deckTracks[0].artworkUrl}
-                      size={200}
+                      artworkUrl={getTrackPosterUrl(deckTracks[0])}
+                      size={240}
+                      loading="eager"
+                      retryOnError
                       variant="album"
                       className="size-full object-cover"
                     />
-                    <div className="absolute inset-0 bg-black/20 flex items-center justify-center">
-                      <div className="size-11 rounded-full bg-black/55 backdrop-blur-md border border-white/25 text-white flex items-center justify-center shadow-lg transition-transform duration-300 group-hover/surprise:scale-110 group-hover/surprise:bg-primary group-hover/surprise:text-primary-foreground group-hover/surprise:border-primary">
-                        <ShuffleActiveIcon size={18} />
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent" />
+                    <div className="absolute inset-0 flex items-center justify-center">
+                      <div className="size-12 rounded-full bg-black/55 backdrop-blur-md border border-white/30 text-white flex items-center justify-center shadow-xl transition-all duration-300 group-hover/surprise:scale-110 group-hover/surprise:bg-primary group-hover/surprise:text-primary-foreground group-hover/surprise:border-primary">
+                        <ShuffleActiveIcon size={20} />
                       </div>
+                    </div>
+                    <div className="absolute inset-x-2.5 bottom-2 text-center">
+                      <p className="truncate text-[11px] font-semibold text-white/95 drop-shadow">
+                        {deckTracks[0].title}
+                      </p>
                     </div>
                   </div>
                 )}
@@ -313,9 +363,10 @@ export const SurpriseMeCard = memo(function SurpriseMeCard({
                 key="shuffle-reel"
                 initial={{ opacity: 0, scale: 0.96 }}
                 animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0 }}
-                transition={{ duration: 0.16, ease: "easeOut" }}
-                className="relative w-full h-[148px] overflow-hidden"
+                exit={{ opacity: 0, scale: 0.96, transition: { duration: 0.16, ease: "easeOut" } }}
+                transition={{ duration: 0.18, ease: "easeOut" }}
+                style={{ height: REEL_ROW_HEIGHT }}
+                className="absolute inset-x-0 top-1/2 -translate-y-1/2 overflow-hidden [mask-image:linear-gradient(to_bottom,transparent_0%,black_10%,black_90%,transparent_100%)]"
               >
                 <motion.div
                   initial={{ y: 0 }}
@@ -327,6 +378,7 @@ export const SurpriseMeCard = memo(function SurpriseMeCard({
                       ? { duration: 0.12 }
                       : { duration: SHUFFLE_DURATION_MS / 1000, ease: REEL_EASE }
                   }
+                  onAnimationComplete={handleReelAnimationComplete}
                   className="flex flex-col will-change-transform"
                 >
                   {reelTracks.map((item, index) => {
@@ -335,29 +387,38 @@ export const SurpriseMeCard = memo(function SurpriseMeCard({
                       <div
                         key={`${index}-${item.id}`}
                         style={{ height: REEL_ROW_HEIGHT }}
-                        className="w-full flex items-center justify-center px-1"
+                        className="w-full flex items-center justify-center px-0.5"
                       >
                         <motion.div
-                          animate={isWinnerRow ? { scale: [0.97, 1.02, 1] } : { scale: 1 }}
-                          transition={{ duration: 0.28, ease: "easeOut" }}
+                          animate={isWinnerRow ? { scale: [0.98, 1.02, 1] } : { scale: 1 }}
+                          transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
                           className={cn(
-                            "w-full flex items-center gap-3 rounded-2xl p-2.5 border backdrop-blur-md transition-colors duration-200 will-change-transform",
+                            "w-full h-[184px] flex items-center gap-3.5 rounded-2xl p-3 sm:p-3.5 border backdrop-blur-md transition-[background-color,border-color,box-shadow] duration-300 will-change-transform",
                             isWinnerRow
-                              ? "bg-black/70 border-primary/80 shadow-[0_12px_30px_rgba(0,0,0,0.65)]"
-                              : "bg-white/[0.08] border-white/15",
+                              ? "bg-black/75 border-primary/85 shadow-[0_16px_36px_rgba(0,0,0,0.75)]"
+                              : "bg-white/[0.09] border-white/15",
                           )}
                         >
-                          <TrackArtwork
-                            artworkUrl={item.artworkUrl}
-                            size={144}
-                            variant="album"
-                            className="size-[72px] shrink-0 rounded-xl object-cover ring-1 ring-white/15"
-                          />
-                          <div className="min-w-0 flex-1">
-                            <p className="truncate text-sm font-bold text-white leading-snug">
+                          <div className="relative size-[120px] sm:size-[132px] shrink-0 rounded-xl overflow-hidden ring-1 ring-white/20 shadow-lg bg-neutral-900">
+                            <TrackArtwork
+                              artworkUrl={getTrackPosterUrl(item)}
+                              size={200}
+                              loading="eager"
+                              retryOnError
+                              variant="album"
+                              className="size-full object-cover"
+                            />
+                          </div>
+                          <div className="min-w-0 flex-1 flex flex-col justify-center gap-1.5">
+                            {isWinnerRow && (
+                              <span className="inline-flex w-fit items-center gap-1 rounded-full bg-primary/20 border border-primary/40 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-primary">
+                                Selected
+                              </span>
+                            )}
+                            <p className="line-clamp-2 text-base sm:text-[17px] font-bold text-white leading-snug">
                               {item.title}
                             </p>
-                            <p className="truncate text-xs text-white/70 font-medium mt-1">
+                            <p className="truncate text-xs sm:text-sm text-white/75 font-medium">
                               {item.artist}
                             </p>
                           </div>
@@ -372,13 +433,13 @@ export const SurpriseMeCard = memo(function SurpriseMeCard({
         </div>
 
         {/* Bottom Footer */}
-        <div className="pt-3 border-t border-white/10 flex items-center justify-between gap-3">
-          <p className="text-xs text-white/75 font-medium truncate">
+        <div className="pt-2.5 border-t border-white/10 flex items-center justify-between gap-3">
+          <p className="text-xs text-white/80 font-medium truncate">
             {phase === "shuffling"
               ? "Picking from your taste…"
               : phase === "locked" && winnerTrack
                 ? `${winnerTrack.title} • ${winnerTrack.artist}`
-                : "Curated from your taste"}
+                : "Tap to spin & play"}
           </p>
 
           <span

@@ -26,20 +26,35 @@ android {
     }
     signingConfigs {
         create("release") {
+            val keystoreProps = Properties()
+            val keystorePropsFile = listOf(
+                file("keystore.properties"),
+                rootProject.file("keystore.properties")
+            ).firstOrNull { it.exists() }
+            if (keystorePropsFile != null) {
+                keystorePropsFile.inputStream().use { keystoreProps.load(it) }
+            }
+
             val envKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
                 ?: (project.findProperty("NENO_RELEASE_STORE_FILE") as? String)
+                ?: keystoreProps.getProperty("storeFile")
             val keystoreFile = listOfNotNull(
-                envKeystorePath?.let { file(it) },
+                envKeystorePath?.let { rootProject.file(it).takeIf { f -> f.exists() } ?: file(it) },
+                file("neno-upload.keystore"),
+                rootProject.file("neno-upload.keystore"),
                 file("neno-release.keystore"),
                 file("../neno-release.keystore"),
                 rootProject.file("neno-release.keystore")
             ).firstOrNull { it.exists() }
             val releaseStorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
                 ?: (project.findProperty("NENO_RELEASE_STORE_PASSWORD") as? String)
+                ?: keystoreProps.getProperty("storePassword")
             val releaseKeyAlias = System.getenv("ANDROID_KEY_ALIAS")
                 ?: (project.findProperty("NENO_RELEASE_KEY_ALIAS") as? String)
+                ?: keystoreProps.getProperty("keyAlias")
             val releaseKeyPassword = System.getenv("ANDROID_KEY_PASSWORD")
                 ?: (project.findProperty("NENO_RELEASE_KEY_PASSWORD") as? String)
+                ?: keystoreProps.getProperty("keyPassword")
 
             if (
                 keystoreFile != null &&

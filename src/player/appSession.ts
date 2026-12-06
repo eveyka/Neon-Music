@@ -29,7 +29,12 @@ function restoreWithoutAutoplay(session: AppSession): AppSession {
   };
 }
 
+let cachedLoadedSession: AppSession | null | undefined = undefined;
+
 export function loadAppSession(): AppSession | null {
+  if (cachedLoadedSession !== undefined) {
+    return cachedLoadedSession;
+  }
   try {
     const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null") as AppSession | null;
     if (
@@ -40,10 +45,13 @@ export function loadAppSession(): AppSession | null {
       || typeof parsed.nextTabId !== "number"
       || !parsed.player
     ) {
+      cachedLoadedSession = null;
       return null;
     }
-    return restoreWithoutAutoplay(parsed);
+    cachedLoadedSession = restoreWithoutAutoplay(parsed);
+    return cachedLoadedSession;
   } catch {
+    cachedLoadedSession = null;
     return null;
   }
 }
@@ -64,6 +72,7 @@ export function saveAppSession(session: AppSession): void {
     if (payload === lastWrittenSession) return;
     localStorage.setItem(STORAGE_KEY, payload);
     lastWrittenSession = payload;
+    cachedLoadedSession = undefined;
   } catch {
     // Persistence failure should not interrupt playback.
   }
@@ -74,6 +83,7 @@ export function clearAppSession(): void {
     localStorage.removeItem(STORAGE_KEY);
     // Or the next save would match the cleared value and decline to rewrite it.
     lastWrittenSession = null;
+    cachedLoadedSession = null;
   } catch {
     // Persistence failure should not interrupt a full reset.
   }

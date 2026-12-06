@@ -17,10 +17,21 @@ import {
 
 export const dataSource = new YouTubeMusicDataSource();
 if (typeof window !== "undefined") {
-  // Start playback warming right after initial UI paint (250ms) so first song tap plays fast.
+  // Defer heavy YouTube player script + BotGuard PO-token warming until after first paint
+  // and initial Home scroll settle (~2.2s) so startup stays responsive.
   window.setTimeout(() => {
-    dataSource.warmPlayback?.();
-  }, 250);
+    const runWarm = () => {
+      dataSource.warmPlayback?.();
+    };
+    const winWithIdle = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+    };
+    if (typeof winWithIdle.requestIdleCallback === "function") {
+      winWithIdle.requestIdleCallback(runWarm, { timeout: 1500 });
+    } else {
+      runWarm();
+    }
+  }, 2200);
 }
 
 export const libraryController = new LibraryController(dataSource);

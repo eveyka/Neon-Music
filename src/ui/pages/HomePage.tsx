@@ -657,32 +657,52 @@ export function HomePage({
       });
     };
 
-    let loadPromise = suggestionLoads.get(accountKey);
-    if (!loadPromise) {
-      loadPromise = loadSuggestions().catch((error) => {
-        logInternalError("HomePage loadSuggestions failed", error);
-        return [];
-      });
-      suggestionLoads.set(accountKey, loadPromise);
+    let cancelled = false;
+    let refreshTimer: number | undefined;
+
+    const startLoad = () => {
+      if (cancelled) return;
+      let loadPromise = suggestionLoads.get(accountKey);
+      if (!loadPromise) {
+        loadPromise = loadSuggestions().catch((error) => {
+          logInternalError("HomePage loadSuggestions failed", error);
+          return [];
+        });
+        suggestionLoads.set(accountKey, loadPromise);
+      }
+
+      void loadPromise
+        .then((loadedSuggestions) => {
+          if (loadedSuggestions.length > 0) {
+            hasRefreshedSuggestionsInSession = true;
+            writeSuggestionCache(suggestionCacheKey, loadedSuggestions);
+            persistentSuggestions = loadedSuggestions;
+            if (!cancelled && loadId === loadIdRef.current) {
+              setSuggestions(loadedSuggestions);
+            }
+          }
+        })
+        .finally(() => {
+          suggestionLoads.delete(accountKey);
+          if (!cancelled && loadId === loadIdRef.current) {
+            setIsLoadingSuggestions(false);
+          }
+        });
+    };
+
+    if (hasInitialCache) {
+      // Cached suggestions are already visible; stagger background refresh so initial paint & scroll stay smooth.
+      refreshTimer = window.setTimeout(startLoad, 1200);
+    } else {
+      startLoad();
     }
 
-    void loadPromise
-      .then((loadedSuggestions) => {
-        if (loadedSuggestions.length > 0) {
-          hasRefreshedSuggestionsInSession = true;
-          writeSuggestionCache(suggestionCacheKey, loadedSuggestions);
-          persistentSuggestions = loadedSuggestions;
-          if (loadId === loadIdRef.current) {
-            setSuggestions(loadedSuggestions);
-          }
-        }
-      })
-      .finally(() => {
-        suggestionLoads.delete(accountKey);
-        if (loadId === loadIdRef.current) {
-          setIsLoadingSuggestions(false);
-        }
-      });
+    return () => {
+      cancelled = true;
+      if (refreshTimer !== undefined) {
+        window.clearTimeout(refreshTimer);
+      }
+    };
   }, [
     dailyDiscoverTracks,
     isWaitingForLibrary,

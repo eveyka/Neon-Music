@@ -88,3 +88,10 @@ build/
 .cxx/
 **/.cxx/
 **/jniLibs/
+
+# Local Android release signing secrets
+keystore.properties
+**/keystore.properties
+neno-upload.keystore
+**/neno-upload.keystore
+*.jks
