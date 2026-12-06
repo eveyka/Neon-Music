@@ -651,22 +651,44 @@ class MainActivity : TauriActivity() {
         fun openBatteryOptimizationSettings(): Boolean {
             return try {
                 activity.runOnUiThread {
+                    // 1. Xiaomi / MIUI / HyperOS: open the exact per-app "No restrictions" battery screen
                     try {
-                        val appDetailsIntent = android.content.Intent(
-                            android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                            android.net.Uri.parse("package:${activity.packageName}")
-                        ).apply {
+                        val miuiIntent = android.content.Intent().apply {
+                            setClassName(
+                                "com.miui.powerkeeper",
+                                "com.miui.powerkeeper.ui.HiddenAppsConfigActivity"
+                            )
+                            putExtra("package_name", activity.packageName)
+                            putExtra("package_label", "Neon Music")
                             addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
-                        activity.startActivity(appDetailsIntent)
-                    } catch (_: Throwable) {
+                        if (activity.packageManager.resolveActivity(miuiIntent, 0) != null) {
+                            activity.startActivity(miuiIntent)
+                            return@runOnUiThread
+                        }
+                    } catch (_: Throwable) {}
+
+                    // 2. Standard Android Battery Optimization settings screen (zero extra permissions)
+                    try {
                         val batteryIntent = android.content.Intent(
                             android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS
                         ).apply {
                             addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
-                        activity.startActivity(batteryIntent)
+                        if (activity.packageManager.resolveActivity(batteryIntent, 0) != null) {
+                            activity.startActivity(batteryIntent)
+                            return@runOnUiThread
+                        }
+                    } catch (_: Throwable) {}
+
+                    // 3. Universal fallback: App Info screen for Neon Music
+                    val appDetailsIntent = android.content.Intent(
+                        android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.parse("package:${activity.packageName}")
+                    ).apply {
+                        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
+                    activity.startActivity(appDetailsIntent)
                 }
                 true
             } catch (_: Throwable) {

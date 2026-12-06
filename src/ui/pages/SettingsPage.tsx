@@ -3,6 +3,7 @@ import {
   type ReactNode,
   useEffect,
   useId,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
@@ -750,21 +751,56 @@ function AndroidBatteryOptimizationRow() {
   };
 
   const [isUnrestricted, setIsUnrestricted] = useState<boolean>(readStatus);
+  const [notEnabledHint, setNotEnabledHint] = useState(false);
+  const awaitingVerificationRef = useRef(false);
 
   useEffect(() => {
-    const refresh = () => setIsUnrestricted(readStatus());
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") refresh();
+    const timers: number[] = [];
+    const verifyStatus = () => {
+      const check = () => {
+        const active = readStatus();
+        setIsUnrestricted(active);
+        if (active) {
+          awaitingVerificationRef.current = false;
+          setNotEnabledHint(false);
+        }
+        return active;
+      };
+
+      const immediate = check();
+      if (awaitingVerificationRef.current && !immediate) {
+        timers.push(
+          window.setTimeout(() => {
+            check();
+          }, 350),
+        );
+        timers.push(
+          window.setTimeout(() => {
+            if (!check() && awaitingVerificationRef.current) {
+              awaitingVerificationRef.current = false;
+              setNotEnabledHint(true);
+            }
+          }, 1000),
+        );
+      }
     };
-    window.addEventListener("focus", refresh);
+
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") verifyStatus();
+    };
+    window.addEventListener("focus", verifyStatus);
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
-      window.removeEventListener("focus", refresh);
+      window.removeEventListener("focus", verifyStatus);
       document.removeEventListener("visibilitychange", onVisibility);
+      for (const id of timers) window.clearTimeout(id);
     };
   }, []);
 
-  const handleOpenBatterySettings = () => {
+  const handleToggle = () => {
+    // Never fake-flip the switch; Android's verified PowerManager state controls `checked`.
+    setNotEnabledHint(false);
+    awaitingVerificationRef.current = true;
     try {
       const bridge = (
         window as unknown as {
@@ -773,47 +809,30 @@ function AndroidBatteryOptimizationRow() {
       ).AndroidMediaBridge;
       bridge?.openBatteryOptimizationSettings?.();
     } catch {
-      // Non-fatal
+      awaitingVerificationRef.current = false;
     }
   };
 
   return (
-    <div className="flex flex-col gap-2 py-3 border-b border-border/20 last:border-b-0">
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-sm font-medium text-foreground leading-tight">
-              Unrestricted background battery
+    <SettingToggle
+      title="Unrestricted background battery"
+      checked={isUnrestricted}
+      onCheckedChange={handleToggle}
+      description={
+        <span className="flex flex-col gap-1">
+          <span>
+            {isUnrestricted
+              ? "Verified active. Android will not throttle Neon Music or stop auto-next when your screen turns off."
+              : "Turn this on to open Android Battery Settings and select No restrictions / Unrestricted so music and auto-next never pause when your screen turns off."}
+          </span>
+          {notEnabledHint && !isUnrestricted ? (
+            <span className="text-amber-400 font-medium">
+              Still restricted — tap the switch again, choose &quot;No restrictions&quot; / &quot;Unrestricted&quot;, and return to verify.
             </span>
-            <span
-              className={cn(
-                "rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide",
-                isUnrestricted
-                  ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
-                  : "bg-amber-500/15 text-amber-400 border border-amber-500/30",
-              )}
-            >
-              {isUnrestricted ? "Unrestricted" : "Optimized"}
-            </span>
-          </div>
-          <p className="text-xs text-muted-foreground leading-relaxed">
-            Allowing Unrestricted battery in Android App Info → Battery prevents battery savers (especially on Xiaomi, Vivo, Oppo, and Samsung devices) from pausing music, dropping network streams, or stopping auto-next when your screen turns off.
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={handleOpenBatterySettings}
-          className={cn(
-            "shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-all active:scale-95",
-            isUnrestricted
-              ? "border border-white/15 bg-card/70 text-foreground hover:bg-card"
-              : "bg-primary text-primary-foreground shadow-sm hover:bg-primary/90",
-          )}
-        >
-          {isUnrestricted ? "Manage" : "Open Battery Settings"}
-        </button>
-      </div>
-    </div>
+          ) : null}
+        </span>
+      }
+    />
   );
 }
 
