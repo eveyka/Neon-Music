@@ -1279,7 +1279,7 @@ impl Engine {
         } else if self.fade.is_none() && !self.decks[index].sink.is_paused() {
             self.stalled_ticks = self.stalled_ticks.saturating_add(1);
             #[cfg(target_os = "android")]
-            if self.stalled_ticks >= 28 {
+            if self.stalled_ticks >= 8 {
                 self.stalled_ticks = 0;
                 eprintln!(
                     "[internal][tauri][warn] native_audio stalled in background track_id={} pos_ms={}, refreshing output device",

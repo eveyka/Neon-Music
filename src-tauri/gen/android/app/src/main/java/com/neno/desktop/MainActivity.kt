@@ -72,7 +72,7 @@ class MainActivity : TauriActivity() {
                 return
             }
             pumpBackgroundWebView()
-            backgroundKeepaliveHandler.postDelayed(this, 3500L)
+            backgroundKeepaliveHandler.postDelayed(this, 2000L)
         }
     }
 
@@ -101,12 +101,7 @@ class MainActivity : TauriActivity() {
     private var isMediaActive = false
     /** Tracks whether the WebView settings have been applied for the current WebView instance. */
     private var hasWebViewSetup = false
-    private val apkDownloadExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
     private val nativeCommandExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
-    @Volatile
-    private var isApkDownloadRunning = false
-    @Volatile
-    private var pendingInstallApkVersion: String? = null
 
     fun setMediaPlaybackActive(active: Boolean) {
         isMediaActive = active
@@ -284,18 +279,6 @@ class MainActivity : TauriActivity() {
         setupWebView()
         targetWebView?.resumeTimers()
         syncForegroundBackgroundState()
-
-        val pendingVersion = pendingInstallApkVersion
-        pendingInstallApkVersion = null
-        if (pendingVersion != null &&
-            (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O ||
-                packageManager.canRequestPackageInstalls())
-        ) {
-            val apkFile = getUpdateApkFile(pendingVersion)
-            if (isValidApkFile(apkFile)) {
-                launchApkInstaller(apkFile, pendingVersion)
-            }
-        }
     }
 
     override fun onPause() {
@@ -650,28 +633,6 @@ class MainActivity : TauriActivity() {
         fun getDeviceAbis(): String {
             return android.os.Build.SUPPORTED_ABIS.joinToString(",")
         }
-
-        @JavascriptInterface
-        fun downloadAndInstallApk(downloadUrl: String, version: String) {
-            activity.startApkDownloadAndInstall(downloadUrl, version)
-        }
-
-        @JavascriptInterface
-        fun isApkDownloaded(version: String): Boolean {
-            return activity.isValidApkFile(activity.getUpdateApkFile(version))
-        }
-
-        @JavascriptInterface
-        fun installDownloadedApk(version: String): Boolean {
-            val apkFile = activity.getUpdateApkFile(version)
-            if (!activity.isValidApkFile(apkFile)) {
-                return false
-            }
-            activity.runOnUiThread {
-                activity.launchApkInstaller(apkFile, version)
-            }
-            return true
-        }
     }
 
     fun clearGoogleSession() {
@@ -894,260 +855,6 @@ class MainActivity : TauriActivity() {
                 runOnUiThread {
                     loginWebView.loadUrl("https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fmusic.youtube.com%2F")
                 }
-            }
-        }
-    }
-
-    private fun getUpdateApkFile(version: String): java.io.File {
-        val cleaned = version.trim().replace(Regex("^v", RegexOption.IGNORE_CASE), "")
-        val safeVersion = cleaned.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "latest" }
-        val updatesDir = java.io.File(filesDir, "updates")
-        if (!updatesDir.exists()) {
-            updatesDir.mkdirs()
-        }
-        return java.io.File(updatesDir, "neno-update-$safeVersion.apk")
-    }
-
-    private fun isValidApkFile(file: java.io.File): Boolean {
-        if (!file.exists() || !file.isFile || file.length() < 1_048_576L) {
-            return false
-        }
-        return try {
-            java.io.FileInputStream(file).use { input ->
-                val b0 = input.read()
-                val b1 = input.read()
-                b0 == 0x50 && b1 == 0x4B // ZIP/APK magic header ("PK")
-            }
-        } catch (_: Throwable) {
-            false
-        }
-    }
-
-    private fun isTrustedGithubDownloadUrl(url: java.net.URL): Boolean {
-        val host = url.host?.lowercase() ?: ""
-        return url.protocol.equals("https", ignoreCase = true) && (
-            host == "github.com" ||
-                host.endsWith(".github.com") ||
-                host == "githubusercontent.com" ||
-                host.endsWith(".githubusercontent.com")
-            )
-    }
-
-    private fun dispatchApkUpdateEvent(
-        status: String,
-        percent: Int? = null,
-        downloaded: Long? = null,
-        total: Long? = null,
-        error: String? = null
-    ) {
-        val detail = org.json.JSONObject().apply {
-            put("status", status)
-            if (percent != null) put("percent", percent)
-            if (downloaded != null) put("downloaded", downloaded)
-            if (total != null && total > 0L) put("total", total)
-            if (error != null) put("error", error)
-        }
-        val script = "window.dispatchEvent(new CustomEvent('neno-update-download-progress', { detail: $detail }));"
-        runOnUiThread {
-            resolveWebView()?.evaluateJavascript(script, null)
-        }
-    }
-
-    private fun openConnectionFollowingGithubRedirects(initialUrl: java.net.URL): java.net.HttpURLConnection {
-        var currentUrl = initialUrl
-        for (hop in 0 until 8) {
-            if (!isTrustedGithubDownloadUrl(currentUrl)) {
-                throw java.lang.SecurityException("Untrusted update redirect host: ${currentUrl.host}")
-            }
-            val conn = (currentUrl.openConnection() as java.net.HttpURLConnection).apply {
-                instanceFollowRedirects = false
-                connectTimeout = 20_000
-                readTimeout = 30_000
-                requestMethod = "GET"
-                setRequestProperty("Accept", "application/vnd.android.package-archive, application/octet-stream, */*")
-                setRequestProperty("User-Agent", "NeonMusic-AndroidUpdater")
-            }
-            val code = conn.responseCode
-            if (code == java.net.HttpURLConnection.HTTP_MOVED_PERM ||
-                code == java.net.HttpURLConnection.HTTP_MOVED_TEMP ||
-                code == java.net.HttpURLConnection.HTTP_SEE_OTHER ||
-                code == 307 ||
-                code == 308
-            ) {
-                val location = conn.getHeaderField("Location")
-                conn.disconnect()
-                if (location.isNullOrBlank()) {
-                    throw java.io.IOException("Redirect response missing Location header (HTTP $code)")
-                }
-                currentUrl = java.net.URL(currentUrl, location)
-                continue
-            }
-            return conn
-        }
-        throw java.io.IOException("Too many redirects while downloading update")
-    }
-
-    fun launchApkInstaller(apkFile: java.io.File, version: String) {
-        try {
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
-                !packageManager.canRequestPackageInstalls()
-            ) {
-                pendingInstallApkVersion = version
-                try {
-                    android.widget.Toast.makeText(
-                        this,
-                        "Allow 'Install unknown apps' for Neon Music to install update",
-                        android.widget.Toast.LENGTH_LONG
-                    ).show()
-                    val permIntent = android.content.Intent(
-                        android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        android.net.Uri.parse("package:$packageName")
-                    ).apply {
-                        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    startActivity(permIntent)
-                    return
-                } catch (_: Throwable) {
-                    pendingInstallApkVersion = null
-                }
-            }
-
-            pendingInstallApkVersion = null
-            val contentUri = androidx.core.content.FileProvider.getUriForFile(
-                this,
-                "$packageName.fileprovider",
-                apkFile
-            )
-            val installIntent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
-                setDataAndType(contentUri, "application/vnd.android.package-archive")
-                addFlags(
-                    android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
-                        android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            }
-            startActivity(installIntent)
-        } catch (e: Throwable) {
-            android.widget.Toast.makeText(
-                this,
-                "Could not open APK installer: ${e.message ?: "unknown error"}",
-                android.widget.Toast.LENGTH_LONG
-            ).show()
-        }
-    }
-
-    fun startApkDownloadAndInstall(downloadUrl: String, version: String) {
-        if (isApkDownloadRunning) {
-            return
-        }
-
-        val initialUrl = try {
-            java.net.URL(downloadUrl)
-        } catch (e: Throwable) {
-            dispatchApkUpdateEvent("error", error = e.message ?: "Invalid update URL")
-            return
-        }
-
-        if (!isTrustedGithubDownloadUrl(initialUrl)) {
-            dispatchApkUpdateEvent("error", error = "Untrusted update download URL")
-            return
-        }
-
-        isApkDownloadRunning = true
-        apkDownloadExecutor.execute {
-            val targetFile = getUpdateApkFile(version)
-            val tempFile = java.io.File(targetFile.parentFile, "${targetFile.name}.tmp")
-            var connection: java.net.HttpURLConnection? = null
-            try {
-                // Clean up older update APKs / abandoned partial files.
-                targetFile.parentFile?.listFiles()?.forEach { file ->
-                    if (file.name != targetFile.name) {
-                        file.delete()
-                    }
-                }
-
-                dispatchApkUpdateEvent(status = "started", percent = 0, downloaded = 0L, total = 0L)
-
-                connection = openConnectionFollowingGithubRedirects(initialUrl)
-                val statusCode = connection.responseCode
-                if (statusCode !in 200..299) {
-                    throw java.io.IOException("Server returned HTTP $statusCode while downloading APK")
-                }
-
-                val totalBytes = connection.contentLengthLong
-                var downloadedBytes = 0L
-                var lastEmitAt = 0L
-                var lastPercent = -1
-
-                connection.inputStream.use { input ->
-                    java.io.FileOutputStream(tempFile).use { output ->
-                        val buffer = ByteArray(32 * 1024)
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read <= 0) break
-                            output.write(buffer, 0, read)
-                            downloadedBytes += read
-
-                            val percent = if (totalBytes > 0L) {
-                                ((downloadedBytes * 100L) / totalBytes).toInt().coerceIn(0, 100)
-                            } else {
-                                null
-                            }
-                            val now = android.os.SystemClock.elapsedRealtime()
-                            val pctChanged = percent != null && percent != lastPercent
-                            if (now - lastEmitAt >= 150L || (pctChanged && (percent == 100 || percent!! - lastPercent >= 2))) {
-                                lastEmitAt = now
-                                if (percent != null) {
-                                    lastPercent = percent
-                                }
-                                dispatchApkUpdateEvent(
-                                    status = "progress",
-                                    percent = percent,
-                                    downloaded = downloadedBytes,
-                                    total = if (totalBytes > 0L) totalBytes else null
-                                )
-                            }
-                        }
-                        output.fd.sync()
-                    }
-                }
-
-                if (totalBytes > 0L && downloadedBytes != totalBytes) {
-                    throw java.io.IOException("Incomplete APK download ($downloadedBytes / $totalBytes bytes)")
-                }
-                if (!isValidApkFile(tempFile)) {
-                    throw java.io.IOException("Downloaded file is not a valid APK package")
-                }
-
-                if (targetFile.exists()) {
-                    targetFile.delete()
-                }
-                if (!tempFile.renameTo(targetFile)) {
-                    tempFile.copyTo(targetFile, overwrite = true)
-                    tempFile.delete()
-                }
-
-                val finalSize = targetFile.length()
-                dispatchApkUpdateEvent(
-                    status = "finished",
-                    percent = 100,
-                    downloaded = finalSize,
-                    total = finalSize
-                )
-
-                runOnUiThread {
-                    launchApkInstaller(targetFile, version)
-                }
-            } catch (e: Throwable) {
-                tempFile.delete()
-                dispatchApkUpdateEvent(
-                    status = "error",
-                    error = e.message ?: "Failed to download APK update"
-                )
-            } finally {
-                try {
-                    connection?.disconnect()
-                } catch (_: Throwable) {}
-                isApkDownloadRunning = false
             }
         }
     }

@@ -513,7 +513,7 @@ class MediaPlaybackService : Service() {
                     act.pumpBackgroundWebView()
                 } catch (_: Throwable) {}
             }
-            serviceKeepaliveHandler.postDelayed(this, 4000L)
+            serviceKeepaliveHandler.postDelayed(this, 2500L)
         }
     }
 
@@ -1073,6 +1073,7 @@ class MediaPlaybackService : Service() {
                 currentPlaybackState = newPlaybackState
 
                 if (newIsPlaying || newPlaybackState == "loading" || newPlaybackState == "playing") {
+                    audioFocusAbandonHandler.removeCallbacks(audioFocusAbandonRunnable)
                     lastPlayStartTime = SystemClock.elapsedRealtime()
                     isPlaying = (newPlaybackState == "playing" || newPlaybackState == "loading")
                     isPlaybackActive = isPlaying
@@ -1096,7 +1097,7 @@ class MediaPlaybackService : Service() {
                     isPlaying = false
                     isPlaybackActive = false
                     if (!pausedDueToInterruption) {
-                        abandonAudioFocus()
+                        scheduleDelayedAbandonAudioFocus()
                     }
                     releaseWakeLock()
                     unregisterNoisyReceiver()
@@ -1228,6 +1229,18 @@ class MediaPlaybackService : Service() {
                 }
             }
         }
+    }
+
+    private val audioFocusAbandonHandler = Handler(Looper.getMainLooper())
+    private val audioFocusAbandonRunnable = Runnable {
+        if (!isPlaying && !isPlaybackActive && !pausedDueToInterruption) {
+            abandonAudioFocus()
+        }
+    }
+
+    private fun scheduleDelayedAbandonAudioFocus() {
+        audioFocusAbandonHandler.removeCallbacks(audioFocusAbandonRunnable)
+        audioFocusAbandonHandler.postDelayed(audioFocusAbandonRunnable, 2500L)
     }
 
     private val wakeLockReleaseHandler = Handler(Looper.getMainLooper())

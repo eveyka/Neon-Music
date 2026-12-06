@@ -57,6 +57,12 @@ export function UpdateToast({ update, onDismiss }: UpdateToastProps) {
   };
 
   const handleStartDownload = async (_isReinstall = false) => {
+    if (!update.canInstall) {
+      void openUrl(update.apkDownloadUrl ?? update.releaseUrl);
+      snoozeUpdate(update.version);
+      onDismiss();
+      return;
+    }
     setStage("downloading");
     setError(null);
     setProgress(null);

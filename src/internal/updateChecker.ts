@@ -136,21 +136,13 @@ async function checkViaGithubApi(): Promise<UpdateInfo | null> {
       return null;
     }
 
-    const isMobileAndroid =
-      typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent);
-    const hasAndroidBridge =
-      typeof window !== "undefined" &&
-      typeof (window as unknown as { AndroidMediaBridge?: { downloadAndInstallApk?: unknown } })
-        ?.AndroidMediaBridge?.downloadAndInstallApk === "function";
-
     const apkUrl = pickBestApkUrl(data.assets);
-    const canInstallOnAndroid = (isMobileAndroid || hasAndroidBridge) && Boolean(apkUrl);
 
     return {
       installedVersion,
       version: latestVersion,
       releaseUrl: `${RELEASES_URL}/${encodeURIComponent(tagName || latestVersion)}`,
-      canInstall: canInstallOnAndroid,
+      canInstall: false,
       apkDownloadUrl: apkUrl,
     };
   } catch {
@@ -187,43 +179,11 @@ export async function checkForUpdates(): Promise<UpdateInfo | null> {
   };
 }
 
-export function isApkDownloadedLocally(version: string): boolean {
-  if (typeof window === "undefined") return false;
-  const bridge = (
-    window as unknown as {
-      AndroidMediaBridge?: {
-        isApkDownloaded?: (version: string) => boolean;
-      };
-    }
-  ).AndroidMediaBridge;
-
-  if (bridge && typeof bridge.isApkDownloaded === "function") {
-    try {
-      return Boolean(bridge.isApkDownloaded(version));
-    } catch {
-      return false;
-    }
-  }
+export function isApkDownloadedLocally(_version: string): boolean {
   return false;
 }
 
-export function installDownloadedApkDirectly(version: string): boolean {
-  if (typeof window === "undefined") return false;
-  const bridge = (
-    window as unknown as {
-      AndroidMediaBridge?: {
-        installDownloadedApk?: (version: string) => boolean;
-      };
-    }
-  ).AndroidMediaBridge;
-
-  if (bridge && typeof bridge.installDownloadedApk === "function") {
-    try {
-      return Boolean(bridge.installDownloadedApk(version));
-    } catch {
-      return false;
-    }
-  }
+export function installDownloadedApkDirectly(_version: string): boolean {
   return false;
 }
 
@@ -231,59 +191,6 @@ export async function installUpdate(
   info: UpdateInfo,
   onProgress?: (progress: UpdateInstallProgress) => void,
 ): Promise<void> {
-  // If Android APK installation
-  if (info.apkDownloadUrl) {
-    const bridge = (
-      window as unknown as {
-        AndroidMediaBridge?: {
-          downloadAndInstallApk?: (url: string, version: string) => void;
-        };
-      }
-    ).AndroidMediaBridge;
-
-    if (bridge && typeof bridge.downloadAndInstallApk === "function") {
-      return new Promise<void>((resolve, reject) => {
-        const handler = (event: Event) => {
-          const customEvent = event as CustomEvent<{
-            status: "started" | "progress" | "finished" | "error";
-            percent?: number;
-            downloaded?: number;
-            total?: number;
-            error?: string;
-          }>;
-          const detail = customEvent.detail;
-          if (!detail) return;
-
-          if (detail.status === "progress" || detail.status === "started") {
-            onProgress?.({
-              downloadedBytes: detail.downloaded ?? 0,
-              totalBytes: detail.total,
-              percent: detail.percent,
-            });
-          } else if (detail.status === "finished") {
-            window.removeEventListener("neno-update-download-progress", handler);
-            onProgress?.({
-              downloadedBytes: detail.downloaded ?? detail.total ?? 0,
-              totalBytes: detail.total,
-              percent: 100,
-            });
-            resolve();
-          } else if (detail.status === "error") {
-            window.removeEventListener("neno-update-download-progress", handler);
-            reject(new Error(detail.error || "Failed to download and install APK"));
-          }
-        };
-
-        window.addEventListener("neno-update-download-progress", handler);
-        try {
-          bridge.downloadAndInstallApk!(info.apkDownloadUrl!, info.version);
-        } catch (e) {
-          window.removeEventListener("neno-update-download-progress", handler);
-          reject(e);
-        }
-      });
-    }
-  }
 
   // Desktop (Tauri updater)
   if (!info.update) {
