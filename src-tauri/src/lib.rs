@@ -4653,20 +4653,24 @@ async fn fill_media_buffer(
                         if load_superseded(slot) || buffer.lock().map(|g| g.failed).unwrap_or(true) {
                             return;
                         }
-                        match response.chunk().await {
-                            Ok(Some(chunk_bytes)) => {
+                        match tokio::time::timeout(Duration::from_secs(15), response.chunk()).await {
+                            Ok(Ok(Some(chunk_bytes))) => {
                                 received_chunk_bytes += chunk_bytes.len();
                                 if let Ok(mut guard) = buffer.lock() {
                                     guard.append_chunk_bytes(index, &chunk_bytes);
                                     buffer.notify_all();
                                 }
                             }
-                            Ok(None) => {
+                            Ok(Ok(None)) => {
                                 stream_succeeded = true;
                                 break;
                             }
-                            Err(err) => {
+                            Ok(Err(err)) => {
                                 last_error = cache_error(format!("audio stream read error: {err}"));
+                                break;
+                            }
+                            Err(_) => {
+                                last_error = cache_error("audio stream chunk read timed out");
                                 break;
                             }
                         }

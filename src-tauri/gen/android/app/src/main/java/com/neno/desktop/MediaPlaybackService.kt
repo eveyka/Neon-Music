@@ -459,7 +459,12 @@ class MediaPlaybackService : Service() {
                     .setOnAudioFocusChangeListener(audioFocusChangeListener)
                     .build()
             }
-            am.requestAudioFocus(audioFocusRequest!!) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            val req = audioFocusRequest
+            if (req != null) {
+                am.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            } else {
+                false
+            }
         } else {
             @Suppress("DEPRECATION")
             am.requestAudioFocus(
@@ -494,6 +499,7 @@ class MediaPlaybackService : Service() {
     private var isPlaying: Boolean = true
     private var currentPlaybackState: String = "playing" // "playing" | "paused" | "loading" | "idle"
     private var currentArtworkUrl: String? = null
+    @Volatile
     private var currentArtworkBitmap: Bitmap? = null
     private var loadingArtworkUrl: String? = null
     private var failedArtworkUrl: String? = null
@@ -1233,10 +1239,12 @@ class MediaPlaybackService : Service() {
             if (loadingArtworkUrl == url) {
                 loadingArtworkUrl = null
                 if (loaded != null) {
-                    currentArtworkUrl = url
-                    currentArtworkBitmap = loaded
-                    failedArtworkUrl = null
-                    resumeHandler.post { updateNotification() }
+                    resumeHandler.post {
+                        currentArtworkUrl = url
+                        currentArtworkBitmap = loaded
+                        failedArtworkUrl = null
+                        updateNotification()
+                    }
                 } else {
                     failedArtworkUrl = url
                 }

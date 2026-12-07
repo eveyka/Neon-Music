@@ -936,9 +936,30 @@ export default function App() {
   useEffect(() => {
     const timerId = window.setTimeout(() => {
       persistAppSession();
-    }, 300);
+    }, 200);
     return () => window.clearTimeout(timerId);
-  }, [activeTabId, nextTabId, persistAppSession, tabs]);
+  }, [
+    activeTabId,
+    nextTabId,
+    persistAppSession,
+    playerState.currentTrack?.id,
+    playerState.status,
+    tabs,
+  ]);
+
+  useEffect(() => {
+    const handleVisibilityOrPageHide = () => {
+      if (document.visibilityState === "hidden") {
+        persistAppSession();
+      }
+    };
+    window.addEventListener("pagehide", persistAppSession);
+    document.addEventListener("visibilitychange", handleVisibilityOrPageHide);
+    return () => {
+      window.removeEventListener("pagehide", persistAppSession);
+      document.removeEventListener("visibilitychange", handleVisibilityOrPageHide);
+    };
+  }, [persistAppSession]);
 
   useEffect(() => {
     const unlistenPromise = listen("main-window-recovery-reload", persistAppSession);

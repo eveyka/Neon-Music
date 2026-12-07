@@ -430,6 +430,40 @@ async fn advance_after_ended(
         }
     }
 
+    // Second-chance autoplay rescue: if queued candidates all failed (e.g. expired/deleted items),
+    // fetch fresh YouTube radio recommendations so background autoplay never stops prematurely.
+    if !should_fetch_radio && is_generation_current(&inner_arc, expected_seq) {
+        let can_autoplay = inner_arc
+            .lock()
+            .map(|g| g.autoplay_enabled && g.repeat_mode != "repeat-one" && !is_local_track_id(ended_track_id))
+            .unwrap_or(false);
+        if can_autoplay {
+            if let Ok(radio_tracks) = crate::resolve_direct_youtube_next_tracks(ended_track_id).await {
+                if !radio_tracks.is_empty() && is_generation_current(&inner_arc, expected_seq) {
+                    let mut fresh_candidates = Vec::new();
+                    if let Ok(mut guard) = inner_arc.lock() {
+                        if guard.audio_generation == expected_seq && !guard.user_paused {
+                            for rt in radio_tracks {
+                                if !guard.tracks.iter().any(|existing| existing.track_id == rt.track_id) {
+                                    fresh_candidates.push(rt.clone());
+                                    guard.tracks.push(rt);
+                                }
+                            }
+                        }
+                    }
+                    for candidate in fresh_candidates.iter().take(3) {
+                        if !is_generation_current(&inner_arc, expected_seq) {
+                            return;
+                        }
+                        if try_load_and_play_track(app, &inner_arc, candidate, expected_seq, 0.0, true).await {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // Nothing playable succeeded: ensure notification accurately exits active "playing" state.
     if let Ok(mut guard) = inner_arc.lock() {
         if guard.audio_generation == expected_seq {
@@ -757,7 +791,7 @@ async fn try_load_and_play_track(
             fade_ms: 0,
             reply,
         }) {
-            if commit_native_advance(app, inner, track, expected_seq, track.duration_sec) {
+            if commit_native_advance(app, inner, track, expected_seq, track.duration_sec.max(0.0)) {
                 return true;
             }
         }
