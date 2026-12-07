@@ -210,14 +210,9 @@ function uniqueTracks(tracks: readonly Track[]): Track[] {
   return [...new Map(tracks.map((track) => [track.id, track])).values()];
 }
 
-function isSpeedDialOrListenAgainTitle(title: string): boolean {
+function isSpeedDialTitle(title: string): boolean {
   const t = title.toLowerCase().trim();
-  return (
-    t.includes("speed dial") ||
-    t.includes("स्पीड डायल") ||
-    t.includes("listen again") ||
-    t.includes("फिर से सुनें")
-  );
+  return t.includes("speed dial") || t.includes("स्पीड डायल");
 }
 
 function isListenAgainTitle(title: string): boolean {
@@ -347,7 +342,13 @@ export function HomePage({
   const [isLoadingHomeFeed, setIsLoadingHomeFeed] = useState(false);
 
   const speedDialShelf = useMemo(() => {
-    return ytmHomeFeed?.shelves.find((shelf) => isSpeedDialOrListenAgainTitle(shelf.title)) ?? null;
+    if (!ytmHomeFeed?.shelves) return null;
+    // Prefer the authentic YouTube Music "Speed dial" shelf; fall back to "Listen again" only if absent.
+    return (
+      ytmHomeFeed.shelves.find((shelf) => isSpeedDialTitle(shelf.title)) ??
+      ytmHomeFeed.shelves.find((shelf) => isListenAgainTitle(shelf.title)) ??
+      null
+    );
   }, [ytmHomeFeed]);
 
   const speedDialItems = useMemo<SpeedDialItem[]>(() => {
@@ -394,11 +395,14 @@ export function HomePage({
       }
     }
 
-    for (const track of recentPlays) {
-      const key = `track:${track.id}`;
-      if (!seenKeys.has(key)) {
-        seenKeys.add(key);
-        items.push({ kind: "track", item: track });
+    // Only fall back to local recentPlays when YouTube Music returned no Speed Dial items.
+    if (items.length === 0) {
+      for (const track of recentPlays) {
+        const key = `track:${track.id}`;
+        if (!seenKeys.has(key)) {
+          seenKeys.add(key);
+          items.push({ kind: "track", item: track });
+        }
       }
     }
 
@@ -423,7 +427,7 @@ export function HomePage({
       return [];
     }
     const nonSpeedDialShelves = ytmHomeFeed.shelves.filter(
-      (shelf) => !isSpeedDialOrListenAgainTitle(shelf.title),
+      (shelf) => shelf !== speedDialShelf && !isSpeedDialTitle(shelf.title),
     );
     const shelves = [...nonSpeedDialShelves];
     const quickPicksIdx = shelves.findIndex((shelf) => isQuickPicksTitle(shelf.title));
@@ -433,7 +437,7 @@ export function HomePage({
       shelves.unshift(quickShelf);
     }
     return shelves;
-  }, [ytmHomeFeed]);
+  }, [speedDialShelf, ytmHomeFeed]);
 
   const quickPicksShelf = useMemo(() => {
     return orderedShelves.find((shelf) => isQuickPicksTitle(shelf.title) || shelf.tracks.length > 0) ?? null;

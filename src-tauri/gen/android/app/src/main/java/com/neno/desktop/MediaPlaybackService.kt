@@ -103,6 +103,11 @@ class MediaPlaybackService : Service() {
                         }
                         svc.acquireWakeLock()
                         svc.syncServiceKeepalive()
+                        if (!svc.isPlaying || svc.currentPlaybackState != "playing") {
+                            svc.isPlaying = true
+                            svc.currentPlaybackState = "playing"
+                            svc.updateNotification()
+                        }
                     } catch (_: Throwable) {}
                 }
             }
@@ -1034,9 +1039,10 @@ class MediaPlaybackService : Service() {
                 sendMediaCommand("prev")
             }
             ACTION_SYNC_POSITION -> {
-                val newPos = intent.getLongExtra(EXTRA_POSITION_SEC, positionSec)
-                if (Math.abs(newPos - positionSec) >= 2L) {
-                    positionSec = newPos
+                val rawPos = intent.getLongExtra(EXTRA_POSITION_SEC, positionSec).coerceAtLeast(0L)
+                val clampedPos = if (durationSec > 0L) rawPos.coerceAtMost(durationSec) else rawPos
+                if (Math.abs(clampedPos - positionSec) >= 1L) {
+                    positionSec = clampedPos
                     updateMediaSessionPlaybackState()
                 }
             }
@@ -1044,8 +1050,15 @@ class MediaPlaybackService : Service() {
                 val newTitle = intent.getStringExtra(EXTRA_TITLE) ?: "Neno"
                 val newArtist = intent.getStringExtra(EXTRA_ARTIST) ?: "Playing"
                 val newIsPlaying = intent.getBooleanExtra(EXTRA_IS_PLAYING, true)
-                val newDurationSec = intent.getLongExtra(EXTRA_DURATION_SEC, 0L)
-                val newPositionSec = intent.getLongExtra(EXTRA_POSITION_SEC, 0L)
+                val incomingDurationSec = intent.getLongExtra(EXTRA_DURATION_SEC, 0L)
+                val sameTrack = (newTitle == currentTitle) && (newArtist == currentArtist)
+                val newDurationSec = if (incomingDurationSec <= 0L && sameTrack && durationSec > 0L) {
+                    durationSec
+                } else {
+                    incomingDurationSec.coerceAtLeast(0L)
+                }
+                val rawPositionSec = intent.getLongExtra(EXTRA_POSITION_SEC, 0L).coerceAtLeast(0L)
+                val newPositionSec = if (newDurationSec > 0L) rawPositionSec.coerceAtMost(newDurationSec) else rawPositionSec
                 val newArtworkUrl = intent.getStringExtra(EXTRA_ARTWORK_URL)
                 val newPlaybackState = intent.getStringExtra(EXTRA_PLAYBACK_STATE) ?: if (newIsPlaying) "playing" else "paused"
 

@@ -146,6 +146,8 @@ function syncServicePosition(positionSec: number): void {
  * auto-next and gapless track transitions instantly update Android system notification and
  * media session even when the WebView UI is not actively rendering.
  */
+let lastSyncedDurationSec = 0;
+
 export function syncAndroidMediaBridgeState(): void {
   if (!isAndroidEnvironment()) return;
 
@@ -153,12 +155,19 @@ export function syncAndroidMediaBridgeState(): void {
   const currentTrack = state.currentTrack;
 
   if (!currentTrack) {
+    lastSyncedDurationSec = 0;
     void stopService();
     return;
   }
 
   const isPlaying = state.status === "playing";
-  const duration = Math.round(playerController.getDuration() || currentTrack.durationSec || 0);
+  const rawDuration = playerController.getDuration();
+  const duration = Math.round(
+    Number.isFinite(rawDuration) && rawDuration > 0 ? rawDuration : currentTrack.durationSec || 0,
+  );
+  if (duration > 0) {
+    lastSyncedDurationSec = duration;
+  }
   const position = Math.round(playerController.getCurrentTime() || 0);
   const hdArtworkUrl = currentTrack.artworkUrl
     ? (getArtworkUrlCandidates(currentTrack.artworkUrl, 1200)[0] ?? currentTrack.artworkUrl)
@@ -198,26 +207,42 @@ export function useAndroidMediaBridge(): void {
     syncAndroidMediaBridgeState();
   }, [state.currentTrack, state.status]);
 
-  // Periodic position sync during playback for notification seekbars
+  // Periodic position & late-metadata duration sync during playback for notification seekbars
   useEffect(() => {
     if (!isAndroidEnvironment() || state.status !== "playing" || !state.currentTrack) return;
 
-    // Immediate first tick so the notification seekbar does not lag on track start.
-    const firstTickId = window.setTimeout(() => {
+    const syncTick = () => {
+      const current = getPlayerState().currentTrack;
+      if (!current) return;
+      const rawDur = playerController.getDuration();
+      const resolvedDuration = Math.round(
+        Number.isFinite(rawDur) && rawDur > 0 ? rawDur : current.durationSec || 0,
+      );
+      if (resolvedDuration > 0 && resolvedDuration !== lastSyncedDurationSec) {
+        syncAndroidMediaBridgeState();
+        return;
+      }
       const position = Math.round(playerController.getCurrentTime() || 0);
       syncServicePosition(position);
-    }, 500);
+    };
+
+    // Immediate first tick so the notification seekbar & duration do not lag on track start.
+    const firstTickId = window.setTimeout(syncTick, 500);
 
     // 5-second interval: Android MediaSession automatically interpolates seekbar
     // progress in SystemUI, so frequent 1s updates are unnecessary and drain battery.
-    const interval = window.setInterval(() => {
-      const position = Math.round(playerController.getCurrentTime() || 0);
-      syncServicePosition(position);
-    }, 5000);
+    const interval = window.setInterval(syncTick, 5000);
+
+    const onVisibilityChange = () => {
+      // Re-sync full notification state after minimizing or returning (e.g. Video -> Background handoff).
+      window.setTimeout(syncAndroidMediaBridgeState, 250);
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
 
     return () => {
       window.clearTimeout(firstTickId);
       window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [state.currentTrack?.id, state.status]);
 
