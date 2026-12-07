@@ -420,7 +420,7 @@ export function removeAccountOutcome(
   return newActiveCookie ? "switched" : "signed-out";
 }
 
-const BROWSE_ITEM_TYPES = new Set(["song", "video", "album", "playlist", "artist"]);
+const BROWSE_ITEM_TYPES = new Set(["song", "video", "album", "playlist", "artist", "endpoint"]);
 /*
  * v6: v5 snapshots were capped at the first page of each section, so they are discarded rather
  * than shown as a complete library until the background refresh replaces them.
@@ -6890,7 +6890,7 @@ export class YouTubeMusicDataSource extends DataSource {
        to both the account and selected channel/delegation context. */
     const cacheKey = typeof surface === "string"
       ? surface === "home"
-        ? `youtube-music:browse:home:v2:${this.getAccountCacheScope()}:idx${this.musicAccountIndex}:${this.musicOnBehalfOfUser ?? ""}`
+        ? `youtube-music:browse:home:v3:${this.getAccountCacheScope()}:idx${this.musicAccountIndex}:${this.musicOnBehalfOfUser ?? ""}`
         : `youtube-music:browse:v2:${surface}`
       : `youtube-music:browse:v2:id:${surface.browseId}:${surface.params ?? ""}`;
 
@@ -7727,6 +7727,56 @@ export class YouTubeMusicDataSource extends DataSource {
           if (artist) {
             shelf.artists.push(artist);
             shelf.items?.push({ kind: "artist", item: artist });
+          }
+          break;
+        }
+        case "endpoint": {
+          // Speed Dial mixes (Replay Mix, Supermix, Radio) and watch-endpoint tiles carry
+          // `item_type = "endpoint"` in youtubei.js `MusicTwoRowItem`.
+          const payload = item.endpoint?.payload as
+            | { browseId?: string; playlistId?: string; videoId?: string }
+            | undefined;
+          const browseId = payload?.browseId ?? this.findBrowseId(item.endpoint) ?? item.id;
+          const playlistId = payload?.playlistId;
+          const videoId = payload?.videoId;
+
+          if (browseId?.startsWith("MPREb")) {
+            const album = this.toAlbum(item);
+            if (album) {
+              shelf.albums.push(album);
+              shelf.items?.push({ kind: "album", item: album });
+            }
+          } else if (browseId?.startsWith("UC")) {
+            const artist = this.toArtist(item);
+            if (artist) {
+              shelf.artists.push(artist);
+              shelf.items?.push({ kind: "artist", item: artist });
+            }
+          } else if (
+            playlistId ||
+            browseId?.startsWith("VL") ||
+            browseId?.startsWith("RD")
+          ) {
+            const titleText = this.getTitle(item);
+            const resolvedPlaylistId = browseId ?? playlistId;
+            if (resolvedPlaylistId && titleText) {
+              const owner = this.getArtistName(item);
+              const playlist: Playlist = {
+                id: resolvedPlaylistId,
+                title: titleText,
+                owner: owner === "Unknown artist" ? "YouTube Music mix" : owner,
+                artworkUrl: this.getArtwork(item),
+                isSaved: false,
+              };
+              shelf.playlists.push(playlist);
+              shelf.items?.push({ kind: "playlist", item: playlist });
+            }
+          } else if (videoId) {
+            const track = this.toTrack(item);
+            if (track) {
+              shelf.tracks.push(track);
+              shelf.items?.push({ kind: "track", item: track });
+            }
           }
           break;
         }
