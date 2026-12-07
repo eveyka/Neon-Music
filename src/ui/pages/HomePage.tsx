@@ -343,15 +343,15 @@ export function HomePage({
 
   const speedDialShelf = useMemo(() => {
     if (!ytmHomeFeed?.shelves) return null;
-    return ytmHomeFeed.shelves.find((shelf) => isSpeedDialTitle(shelf.title)) ?? null;
+    return ytmHomeFeed.shelves.find((shelf) => shelf?.title && isSpeedDialTitle(shelf.title)) ?? null;
   }, [ytmHomeFeed]);
 
   const speedDialItems = useMemo<SpeedDialItem[]>(() => {
     const items: SpeedDialItem[] = [];
     const seenKeys = new Set<string>();
-    const pushUnique = (entry: SpeedDialItem) => {
-      const id = entry.item.id;
-      if (!id) return;
+    const pushUnique = (entry: SpeedDialItem | null | undefined) => {
+      const id = entry?.item?.id;
+      if (!entry || !id) return;
       const key = `${entry.kind}:${id}`;
       if (!seenKeys.has(key)) {
         seenKeys.add(key);
@@ -366,10 +366,10 @@ export function HomePage({
       }
       if (items.length > 0) return items;
     } else if (speedDialShelf) {
-      for (const track of speedDialShelf.tracks) pushUnique({ kind: "track", item: track });
-      for (const album of speedDialShelf.albums) pushUnique({ kind: "album", item: album });
-      for (const playlist of speedDialShelf.playlists) pushUnique({ kind: "playlist", item: playlist });
-      for (const artist of speedDialShelf.artists) pushUnique({ kind: "artist", item: artist });
+      for (const track of speedDialShelf.tracks ?? []) pushUnique({ kind: "track", item: track });
+      for (const album of speedDialShelf.albums ?? []) pushUnique({ kind: "album", item: album });
+      for (const playlist of speedDialShelf.playlists ?? []) pushUnique({ kind: "playlist", item: playlist });
+      for (const artist of speedDialShelf.artists ?? []) pushUnique({ kind: "artist", item: artist });
       if (items.length > 0) return items;
     }
 
@@ -380,37 +380,41 @@ export function HomePage({
 
     // 2. When YouTube Music web feed omits the literal "Speed dial" shelf, compose an authentic
     // YouTube Music-style Speed Dial mixing Replay Mix / Supermix / Playlists, Albums, Artists, and Tracks.
-    const shelves = ytmHomeFeed?.shelves ?? [];
-    const listenAgainShelf = shelves.find((s) => isListenAgainTitle(s.title));
+    const shelves = Array.isArray(ytmHomeFeed?.shelves) ? ytmHomeFeed.shelves : [];
+    const listenAgainShelf = shelves.find((s) => s?.title && isListenAgainTitle(s.title));
     const mixShelves = shelves.filter((s) => {
-      const t = s.title.toLowerCase();
+      const t = (s?.title ?? "").toLowerCase();
       return t.includes("mix") || t.includes("replay") || t.includes("supermix") || t.includes("discover") || t.includes("मिक्स");
     });
 
+    const libPlaylists = Array.isArray(libraryState.library?.playlists) ? libraryState.library.playlists : [];
+    const libAlbums = Array.isArray(libraryState.library?.albums) ? libraryState.library.albums : [];
+    const libArtists = Array.isArray(libraryState.library?.artists) ? libraryState.library.artists : [];
+
     const playlistPool: Playlist[] = [
-      ...mixShelves.flatMap((s) => s.playlists),
+      ...mixShelves.flatMap((s) => s?.playlists ?? []),
       ...(listenAgainShelf?.playlists ?? []),
-      ...shelves.flatMap((s) => s.playlists),
-      ...(libraryState.library?.playlists ?? []).filter((p) => {
-        const t = p.title.toLowerCase();
-        return t.includes("replay") || t.includes("supermix") || t.includes("mix") || p.id.startsWith("RD");
+      ...shelves.flatMap((s) => s?.playlists ?? []),
+      ...libPlaylists.filter((p) => {
+        const t = (p?.title ?? "").toLowerCase();
+        return t.includes("replay") || t.includes("supermix") || t.includes("mix") || Boolean(p?.id?.startsWith("RD"));
       }),
-      ...(libraryState.library?.playlists ?? []),
+      ...libPlaylists,
     ];
     const albumPool: Album[] = [
       ...(listenAgainShelf?.albums ?? []),
-      ...shelves.flatMap((s) => s.albums),
-      ...(libraryState.library?.albums ?? []),
+      ...shelves.flatMap((s) => s?.albums ?? []),
+      ...libAlbums,
     ];
     const artistPool: Artist[] = [
       ...(listenAgainShelf?.artists ?? []),
-      ...shelves.flatMap((s) => s.artists),
-      ...(libraryState.library?.artists ?? []),
+      ...shelves.flatMap((s) => s?.artists ?? []),
+      ...libArtists,
     ];
     const trackPool: Track[] = [
       ...(listenAgainShelf?.tracks ?? []),
-      ...(shelves.find((s) => isQuickPicksTitle(s.title))?.tracks ?? []),
-      ...recentlyPlayed,
+      ...(shelves.find((s) => s?.title && isQuickPicksTitle(s.title))?.tracks ?? []),
+      ...(Array.isArray(recentlyPlayed) ? recentlyPlayed : []),
     ];
 
     const maxLen = Math.max(
@@ -420,19 +424,19 @@ export function HomePage({
       artistPool.length,
     );
     for (let i = 0; i < maxLen && items.length < 27; i += 1) {
-      if (i < playlistPool.length) pushUnique({ kind: "playlist", item: playlistPool[i] });
+      if (i < playlistPool.length && playlistPool[i]) pushUnique({ kind: "playlist", item: playlistPool[i] });
       if (items.length >= 27) break;
-      if (i < albumPool.length) pushUnique({ kind: "album", item: albumPool[i] });
+      if (i < albumPool.length && albumPool[i]) pushUnique({ kind: "album", item: albumPool[i] });
       if (items.length >= 27) break;
-      if (i < trackPool.length) pushUnique({ kind: "track", item: trackPool[i] });
+      if (i < trackPool.length && trackPool[i]) pushUnique({ kind: "track", item: trackPool[i] });
       if (items.length >= 27) break;
-      if (i < artistPool.length) pushUnique({ kind: "artist", item: artistPool[i] });
+      if (i < artistPool.length && artistPool[i]) pushUnique({ kind: "artist", item: artistPool[i] });
     }
 
     // 3. Last-resort offline/signed-out fallback
     if (items.length === 0) {
       for (const track of recentPlays) {
-        pushUnique({ kind: "track", item: track });
+        if (track) pushUnique({ kind: "track", item: track });
       }
     }
 
