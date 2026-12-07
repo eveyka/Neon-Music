@@ -139,7 +139,7 @@
 ## ✨ What's New & Core Features
 
 > [!TIP]
-> **v1.2.20 Highlight:** Fixed YouTube Music **Speed dial** parsing (`MusicTwoRowItem` `"endpoint"` mixes such as Replay Mix, Supermix, and Radio tiles) and bumped the Home feed cache key (`v3`) so Speed Dial displays your exact YouTube Music albums, mixes, artists, and songs.
+> **v1.2.20 Highlight:** Speed Dial now mirrors YouTube Music's full **Speed dial** mix — combining **Replay Mix / Supermix playlists, Albums, Artists, and Top Songs** instead of falling back to only local recently played songs.
 
 <table>
   <tr>

@@ -343,71 +343,110 @@ export function HomePage({
 
   const speedDialShelf = useMemo(() => {
     if (!ytmHomeFeed?.shelves) return null;
-    // Prefer the authentic YouTube Music "Speed dial" shelf; fall back to "Listen again" only if absent.
-    return (
-      ytmHomeFeed.shelves.find((shelf) => isSpeedDialTitle(shelf.title)) ??
-      ytmHomeFeed.shelves.find((shelf) => isListenAgainTitle(shelf.title)) ??
-      null
-    );
+    return ytmHomeFeed.shelves.find((shelf) => isSpeedDialTitle(shelf.title)) ?? null;
   }, [ytmHomeFeed]);
 
   const speedDialItems = useMemo<SpeedDialItem[]>(() => {
     const items: SpeedDialItem[] = [];
     const seenKeys = new Set<string>();
+    const pushUnique = (entry: SpeedDialItem) => {
+      const id = entry.item.id;
+      if (!id) return;
+      const key = `${entry.kind}:${id}`;
+      if (!seenKeys.has(key)) {
+        seenKeys.add(key);
+        items.push(entry);
+      }
+    };
 
+    // 1. Exact YouTube Music "Speed dial" shelf when returned by the API
     if (speedDialShelf?.items && speedDialShelf.items.length > 0) {
       for (const entry of speedDialShelf.items) {
-        const id = entry.item.id;
-        const key = `${entry.kind}:${id}`;
-        if (!seenKeys.has(key)) {
-          seenKeys.add(key);
-          items.push(entry);
-        }
+        pushUnique(entry);
       }
+      if (items.length > 0) return items;
     } else if (speedDialShelf) {
-      for (const track of speedDialShelf.tracks) {
-        const key = `track:${track.id}`;
-        if (!seenKeys.has(key)) {
-          seenKeys.add(key);
-          items.push({ kind: "track", item: track });
-        }
-      }
-      for (const album of speedDialShelf.albums) {
-        const key = `album:${album.id}`;
-        if (!seenKeys.has(key)) {
-          seenKeys.add(key);
-          items.push({ kind: "album", item: album });
-        }
-      }
-      for (const playlist of speedDialShelf.playlists) {
-        const key = `playlist:${playlist.id}`;
-        if (!seenKeys.has(key)) {
-          seenKeys.add(key);
-          items.push({ kind: "playlist", item: playlist });
-        }
-      }
-      for (const artist of speedDialShelf.artists) {
-        const key = `artist:${artist.id}`;
-        if (!seenKeys.has(key)) {
-          seenKeys.add(key);
-          items.push({ kind: "artist", item: artist });
-        }
-      }
+      for (const track of speedDialShelf.tracks) pushUnique({ kind: "track", item: track });
+      for (const album of speedDialShelf.albums) pushUnique({ kind: "album", item: album });
+      for (const playlist of speedDialShelf.playlists) pushUnique({ kind: "playlist", item: playlist });
+      for (const artist of speedDialShelf.artists) pushUnique({ kind: "artist", item: artist });
+      if (items.length > 0) return items;
     }
 
-    // Only fall back to local recentPlays when YouTube Music returned no Speed Dial items.
+    // Wait for home feed before falling back so Speed Dial doesn't flash local recentPlays on boot
+    if (isLoadingHomeFeed && !ytmHomeFeed) {
+      return [];
+    }
+
+    // 2. When YouTube Music web feed omits the literal "Speed dial" shelf, compose an authentic
+    // YouTube Music-style Speed Dial mixing Replay Mix / Supermix / Playlists, Albums, Artists, and Tracks.
+    const shelves = ytmHomeFeed?.shelves ?? [];
+    const listenAgainShelf = shelves.find((s) => isListenAgainTitle(s.title));
+    const mixShelves = shelves.filter((s) => {
+      const t = s.title.toLowerCase();
+      return t.includes("mix") || t.includes("replay") || t.includes("supermix") || t.includes("discover") || t.includes("मिक्स");
+    });
+
+    const playlistPool: Playlist[] = [
+      ...mixShelves.flatMap((s) => s.playlists),
+      ...(listenAgainShelf?.playlists ?? []),
+      ...shelves.flatMap((s) => s.playlists),
+      ...(libraryState.library?.playlists ?? []).filter((p) => {
+        const t = p.title.toLowerCase();
+        return t.includes("replay") || t.includes("supermix") || t.includes("mix") || p.id.startsWith("RD");
+      }),
+      ...(libraryState.library?.playlists ?? []),
+    ];
+    const albumPool: Album[] = [
+      ...(listenAgainShelf?.albums ?? []),
+      ...shelves.flatMap((s) => s.albums),
+      ...(libraryState.library?.albums ?? []),
+    ];
+    const artistPool: Artist[] = [
+      ...(listenAgainShelf?.artists ?? []),
+      ...shelves.flatMap((s) => s.artists),
+      ...(libraryState.library?.artists ?? []),
+    ];
+    const trackPool: Track[] = [
+      ...(listenAgainShelf?.tracks ?? []),
+      ...(shelves.find((s) => isQuickPicksTitle(s.title))?.tracks ?? []),
+      ...recentlyPlayed,
+    ];
+
+    const maxLen = Math.max(
+      playlistPool.length,
+      albumPool.length,
+      trackPool.length,
+      artistPool.length,
+    );
+    for (let i = 0; i < maxLen && items.length < 27; i += 1) {
+      if (i < playlistPool.length) pushUnique({ kind: "playlist", item: playlistPool[i] });
+      if (items.length >= 27) break;
+      if (i < albumPool.length) pushUnique({ kind: "album", item: albumPool[i] });
+      if (items.length >= 27) break;
+      if (i < trackPool.length) pushUnique({ kind: "track", item: trackPool[i] });
+      if (items.length >= 27) break;
+      if (i < artistPool.length) pushUnique({ kind: "artist", item: artistPool[i] });
+    }
+
+    // 3. Last-resort offline/signed-out fallback
     if (items.length === 0) {
       for (const track of recentPlays) {
-        const key = `track:${track.id}`;
-        if (!seenKeys.has(key)) {
-          seenKeys.add(key);
-          items.push({ kind: "track", item: track });
-        }
+        pushUnique({ kind: "track", item: track });
       }
     }
 
     return items;
-  }, [speedDialShelf, recentPlays]);
+  }, [
+    isLoadingHomeFeed,
+    libraryState.library?.albums,
+    libraryState.library?.artists,
+    libraryState.library?.playlists,
+    recentPlays,
+    recentlyPlayed,
+    speedDialShelf,
+    ytmHomeFeed,
+  ]);
 
   const hasYtmListenAgain = useMemo(
     () =>
