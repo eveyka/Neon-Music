@@ -651,7 +651,25 @@ class MainActivity : TauriActivity() {
         fun openBatteryOptimizationSettings(): Boolean {
             return try {
                 activity.runOnUiThread {
-                    // 1. Xiaomi / MIUI / HyperOS: open the exact per-app "No restrictions" battery screen
+                    // 1. One-tap system popup ("Allow Neon Music to always run in background?") when currently restricted
+                    if (!isIgnoringBatteryOptimizations() &&
+                        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M
+                    ) {
+                        try {
+                            val requestIntent = android.content.Intent(
+                                android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                android.net.Uri.parse("package:${activity.packageName}")
+                            ).apply {
+                                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            if (activity.packageManager.resolveActivity(requestIntent, 0) != null) {
+                                activity.startActivity(requestIntent)
+                                return@runOnUiThread
+                            }
+                        } catch (_: Throwable) {}
+                    }
+
+                    // 2. Xiaomi / MIUI / HyperOS: open the exact per-app "No restrictions" battery screen
                     try {
                         val miuiIntent = android.content.Intent().apply {
                             setClassName(

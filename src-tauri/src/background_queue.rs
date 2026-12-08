@@ -938,7 +938,7 @@ fn spawn_background_prewarm(
                 .unwrap_or(0);
             guard.autoplay_enabled
                 && guard.repeat_mode != "repeat-one"
-                && remaining_after <= 1
+                && remaining_after <= 3
                 && !is_local_track_id(&current_track_id)
         };
 

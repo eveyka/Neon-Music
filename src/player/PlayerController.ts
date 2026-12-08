@@ -1602,9 +1602,8 @@ export class PlayerController {
     }
 
     // When screen is OFF or app is backgrounded on Rust audio, Rust's BackgroundQueueManager
-    // owns natural track-end transitions natively so frozen WebView JS cannot race or cancel it.
+    // owns ALL natural track-end transitions natively so throttled WebView JS cannot stall after 10+ tracks.
     if (
-      !forceNaturalEnd &&
       !this.externalClock &&
       inTauriRuntime() &&
       usesRustAudioEngine() &&
@@ -2816,8 +2815,16 @@ export class PlayerController {
    * second one before the first has finished.
    */
   private onTransitionTick(): void {
-    // `isTabActive` is not checked — see `syncTransitionTicker` above for the rationale.
     if (this.transitioning || this.audioEngine.isCrossfading() || this.state.status !== "playing") return;
+    if (
+      !this.externalClock &&
+      inTauriRuntime() &&
+      usesRustAudioEngine() &&
+      this.audioEngine.usesRustAudio() &&
+      !this.isForegroundInteractive()
+    ) {
+      return;
+    }
     if (this.stopAfterTrack && this.queue.current === this.stopAfterTrack) return;
 
     const duration = this.audioEngine.getDuration();

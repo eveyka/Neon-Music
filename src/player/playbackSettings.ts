@@ -36,7 +36,13 @@ function isPlaybackSettings(value: unknown): value is PlaybackSettings {
 export function readPlaybackSettings(): PlaybackSettings {
   try {
     const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null") as unknown;
-    if (isPlaybackSettings(parsed)) return parsed;
+    if (isPlaybackSettings(parsed)) {
+      return {
+        ...parsed,
+        crossfadeSec: parsed.crossfadeSec ?? 0,
+        gaplessEnabled: parsed.gaplessEnabled ?? true,
+      };
+    }
   } catch {
     // Defaults below keep playback usable if local storage is unavailable.
   }

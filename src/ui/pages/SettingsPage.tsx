@@ -823,7 +823,7 @@ function AndroidBatteryOptimizationRow() {
           <span>
             {isUnrestricted
               ? "Verified active. Android will not throttle Neon Music or stop auto-next when your screen turns off."
-              : "Turn this on to open Android Battery Settings and select No restrictions / Unrestricted so music and auto-next never pause when your screen turns off."}
+              : "Tap to allow Neon Music to always run in the background without battery restrictions so music and auto-next never pause when your screen turns off."}
           </span>
           {notEnabledHint && !isUnrestricted ? (
             <span className="text-amber-400 font-medium">
