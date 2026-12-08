@@ -1049,31 +1049,29 @@ impl Engine {
 
                 self.cancel_fade();
                 let target = self.output_volume();
-                let effective_fade_ms = if fade_ms > 0 {
-                    fade_ms
-                } else {
-                    // Seamless micro-handover (40ms):
-                    // Overlaps the outgoing and incoming sinks briefly to eliminate the
-                    // hardware audio buffer underrun / 0.1s silence gap during track transitions.
-                    40
-                };
-
-                self.decks[standby]
-                    .sink
-                    .set_volume(if effective_fade_ms > 0 { 0.0 } else { target });
-                self.decks[standby].sink.set_speed(self.rate);
-                self.decks[standby].sink.play();
-
                 let outgoing = self.active;
                 self.active = standby;
                 self.playing = true;
 
-                self.fade = Some(Fade {
-                    started_at: Instant::now(),
-                    paused_at: None,
-                    duration: Duration::from_millis(effective_fade_ms),
-                    outgoing,
-                });
+                if fade_ms == 0 {
+                    // Instant background/gapless handover: never start at 0.0 volume so a throttled
+                    // or stalled frame cannot leave the incoming sink silent while state says playing.
+                    self.decks[standby].sink.set_volume(target);
+                    self.decks[standby].sink.set_speed(self.rate);
+                    self.decks[standby].sink.play();
+                    self.decks[outgoing].clear();
+                    self.fade = None;
+                } else {
+                    self.decks[standby].sink.set_volume(0.0);
+                    self.decks[standby].sink.set_speed(self.rate);
+                    self.decks[standby].sink.play();
+                    self.fade = Some(Fade {
+                        started_at: Instant::now(),
+                        paused_at: None,
+                        duration: Duration::from_millis(fade_ms),
+                        outgoing,
+                    });
+                }
                 let _ = reply.send(true);
             }
             Command::HasStandby { track_id, reply } => {
@@ -1271,12 +1269,26 @@ impl Engine {
             self.stalled_ticks = 0;
             return;
         }
+        if self.fade.is_none() {
+            if self.decks[index].sink.is_paused() {
+                eprintln!(
+                    "[internal][tauri][warn] native_audio sink unexpectedly paused while playing=true track_id={}, auto-resuming",
+                    track_id
+                );
+                let vol = self.output_volume();
+                self.decks[index].sink.set_volume(vol);
+                self.decks[index].sink.play();
+            } else if !self.muted && self.decks[index].sink.volume() <= 0.0001 {
+                let vol = self.output_volume();
+                self.decks[index].sink.set_volume(vol);
+            }
+        }
         let pos_sec = self.decks[index].sink.get_pos().as_secs_f64();
         let pos_ms = (pos_sec * 1000.0) as u64;
         if pos_ms != self.last_pos_ms {
             self.last_pos_ms = pos_ms;
             self.stalled_ticks = 0;
-        } else if self.fade.is_none() && !self.decks[index].sink.is_paused() {
+        } else if self.fade.is_none() {
             self.stalled_ticks = self.stalled_ticks.saturating_add(1);
             #[cfg(target_os = "android")]
             if self.stalled_ticks >= 8 {
@@ -1285,7 +1297,18 @@ impl Engine {
                     "[internal][tauri][warn] native_audio stalled in background track_id={} pos_ms={}, refreshing output device",
                     track_id, pos_ms
                 );
-                notify_android_media_command("audioDeviceChanged");
+                if crate::background_queue::is_android_app_in_foreground() {
+                    notify_android_media_command("audioDeviceChanged");
+                } else {
+                    let app_clone = self.app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        crate::background_queue::handle_native_media_command(
+                            &app_clone,
+                            "audioDeviceChanged",
+                        )
+                        .await;
+                    });
+                }
             }
         }
         let _ = self.app.emit(
