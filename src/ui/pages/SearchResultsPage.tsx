@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { shuffleTracks } from "../../player/shuffleTracks";
 import { cn } from "@/lib/utils";
 import {
@@ -92,7 +92,7 @@ function ArtistGridSkeleton({ count = 6 }: { count?: number }) {
   );
 }
 
-export function SearchResultsPage({
+export const SearchResultsPage = memo(function SearchResultsPage({
   query,
   results,
   isLoading,
@@ -786,5 +786,5 @@ export function SearchResultsPage({
       )}
     </div>
   );
-}
+});
 

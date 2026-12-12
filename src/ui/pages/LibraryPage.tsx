@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useEffect,
   useId,
   useMemo,
   useRef,
@@ -226,6 +227,101 @@ export function LibraryPage({
   const displayedPlaylists = showHiddenPlaylists ? playlists : visiblePlaylists;
 
   const selection = useTrackSelection(likedSongs);
+  const likedListRef = useRef<HTMLDivElement | null>(null);
+  const LIKED_VIRTUAL_THRESHOLD = 40;
+  const LIKED_OVERSCAN = 10;
+  const DEFAULT_LIKED_ROW_STRIDE = 68;
+  const [likedWindow, setLikedWindow] = useState<{ start: number; end: number; stride: number }>({
+    start: 0,
+    end: LIKED_VIRTUAL_THRESHOLD,
+    stride: DEFAULT_LIKED_ROW_STRIDE,
+  });
+
+  useEffect(() => {
+    if (tab !== "liked" || likedSongs.length <= LIKED_VIRTUAL_THRESHOLD) {
+      return;
+    }
+
+    const listEl = likedListRef.current;
+    if (!listEl) return;
+    const scrollRoot = listEl.closest("[data-page-scroll-root]") as HTMLElement | null;
+
+    let rafId: number | null = null;
+    const measureAndUpdate = () => {
+      rafId = null;
+      const el = likedListRef.current;
+      if (!el) return;
+
+      const rowEls = el.querySelectorAll<HTMLElement>("[data-liked-row]");
+      let measuredStride = DEFAULT_LIKED_ROW_STRIDE;
+      if (rowEls.length >= 2) {
+        const delta = rowEls[1].getBoundingClientRect().top - rowEls[0].getBoundingClientRect().top;
+        if (delta > 32 && delta < 160) {
+          measuredStride = Math.round(delta);
+        }
+      } else if (rowEls.length === 1) {
+        const h = rowEls[0].getBoundingClientRect().height;
+        if (h > 32 && h < 160) {
+          measuredStride = Math.round(h + 8);
+        }
+      }
+
+      const rootRect = scrollRoot ? scrollRoot.getBoundingClientRect() : null;
+      const scrollTop = scrollRoot ? scrollRoot.scrollTop : window.scrollY;
+      const viewportHeight = scrollRoot
+        ? scrollRoot.clientHeight
+        : window.innerHeight || 800;
+      const listTop = rootRect
+        ? el.getBoundingClientRect().top - rootRect.top + scrollTop
+        : el.getBoundingClientRect().top + scrollTop;
+      const offsetInList = Math.max(0, scrollTop - listTop);
+
+      const nextStart = Math.max(
+        0,
+        Math.floor(offsetInList / measuredStride) - LIKED_OVERSCAN,
+      );
+      const nextEnd = Math.min(
+        likedSongs.length,
+        Math.ceil((offsetInList + viewportHeight) / measuredStride) + LIKED_OVERSCAN,
+      );
+
+      setLikedWindow((prev) =>
+        prev.start === nextStart && prev.end === nextEnd && prev.stride === measuredStride
+          ? prev
+          : { start: nextStart, end: nextEnd, stride: measuredStride },
+      );
+    };
+
+    const scheduleUpdate = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(measureAndUpdate);
+    };
+
+    measureAndUpdate();
+    const scrollTarget: EventTarget = scrollRoot ?? window;
+    scrollTarget.addEventListener("scroll", scheduleUpdate, { passive: true });
+    window.addEventListener("resize", scheduleUpdate, { passive: true });
+    return () => {
+      scrollTarget.removeEventListener("scroll", scheduleUpdate);
+      window.removeEventListener("resize", scheduleUpdate);
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
+  }, [tab, likedSongs.length]);
+
+  const shouldVirtualizeLiked = likedSongs.length > LIKED_VIRTUAL_THRESHOLD;
+  const likedStart = shouldVirtualizeLiked
+    ? Math.min(likedWindow.start, Math.max(0, likedSongs.length - 1))
+    : 0;
+  const likedEnd = shouldVirtualizeLiked
+    ? Math.min(likedSongs.length, Math.max(likedStart + 1, likedWindow.end))
+    : likedSongs.length;
+  const visibleLikedSongs = shouldVirtualizeLiked
+    ? likedSongs.slice(likedStart, likedEnd)
+    : likedSongs;
+  const likedTopSpacerPx = shouldVirtualizeLiked ? likedStart * likedWindow.stride : 0;
+  const likedBottomSpacerPx = shouldVirtualizeLiked
+    ? Math.max(0, (likedSongs.length - likedEnd) * likedWindow.stride)
+    : 0;
   const tabsId = useId();
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
@@ -490,28 +586,43 @@ export function LibraryPage({
             {likedSongs.length === 0 ? (
               <EmptyState noun="liked songs" query={query.trim()} onClearQuery={() => setQuery("")} />
             ) : (
-              <div className="flex flex-col">
-                <div className="flex flex-col gap-2 sm:gap-2.5">
-                  {likedSongs.map((track, index) => (
-                    <TrackRow
-                      key={track.id}
-                      track={track}
-                      index={index}
-                      showAlbum
-                      hideIndex
-                      isCurrent={currentTrackId === track.id}
-                      isPlaying={isPlaying && currentTrackId === track.id}
-                      isSelected={selection.isSelected(track.id)}
-                      isSelectionActive={selection.isActive}
-                      onToggleSelected={() => selection.toggle(track.id, index)}
-                      onSelect={(event) => playLikedSong(track, index, event)}
-                      onContextMenu={(event) => openTrackMenu(event, track)}
-                      onQuickAdd={() => openPlaylistPicker(track)}
-                      onQuickAddToQueue={() => playerController.addToQueue(track)}
-                      showDownload
-                      showRating
-                    />
-                  ))}
+              <div ref={likedListRef} className="flex flex-col">
+                <div
+                  className="flex flex-col gap-2 sm:gap-2.5"
+                  style={
+                    shouldVirtualizeLiked
+                      ? { paddingTop: likedTopSpacerPx, paddingBottom: likedBottomSpacerPx }
+                      : undefined
+                  }
+                >
+                  {visibleLikedSongs.map((track, sliceIndex) => {
+                    const index = likedStart + sliceIndex;
+                    return (
+                      <div
+                        key={track.id}
+                        data-liked-row
+                        className="[content-visibility:auto] [contain-intrinsic-size:auto_64px]"
+                      >
+                        <TrackRow
+                          track={track}
+                          index={index}
+                          showAlbum
+                          hideIndex
+                          isCurrent={currentTrackId === track.id}
+                          isPlaying={isPlaying && currentTrackId === track.id}
+                          isSelected={selection.isSelected(track.id)}
+                          isSelectionActive={selection.isActive}
+                          onToggleSelected={() => selection.toggle(track.id, index)}
+                          onSelect={(event) => playLikedSong(track, index, event)}
+                          onContextMenu={(event) => openTrackMenu(event, track)}
+                          onQuickAdd={() => openPlaylistPicker(track)}
+                          onQuickAddToQueue={() => playerController.addToQueue(track)}
+                          showDownload
+                          showRating
+                        />
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -587,7 +698,10 @@ export function LibraryPage({
                     {displayedPlaylists.map((playlist) => (
                       <div
                         key={playlist.id}
-                        className={hiddenPlaylistIdSet.has(playlist.id) ? "opacity-40" : undefined}
+                        className={cn(
+                          "[content-visibility:auto] [contain-intrinsic-size:auto_180px]",
+                          hiddenPlaylistIdSet.has(playlist.id) && "opacity-40",
+                        )}
                       >
                         <AlbumCard
                           artworkUrl={
@@ -658,14 +772,18 @@ export function LibraryPage({
             ) : (
               <div className={GRID}>
                 {albums.map((album) => (
-                  <AlbumCard
+                  <div
                     key={album.id}
-                    artworkUrl={isLikedSongsId(album.id) ? likedSongsCover : album.artworkUrl}
-                    title={album.title}
-                    subtitle={album.artist}
-                    onClick={() => onOpenAlbum(album)}
-                    onContextMenu={(event) => openAlbumMenu(event, album)}
-                  />
+                    className="[content-visibility:auto] [contain-intrinsic-size:auto_180px]"
+                  >
+                    <AlbumCard
+                      artworkUrl={isLikedSongsId(album.id) ? likedSongsCover : album.artworkUrl}
+                      title={album.title}
+                      subtitle={album.artist}
+                      onClick={() => onOpenAlbum(album)}
+                      onContextMenu={(event) => openAlbumMenu(event, album)}
+                    />
+                  </div>
                 ))}
               </div>
             )}

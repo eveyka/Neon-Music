@@ -18,6 +18,7 @@ import {
 import { TrackArtwork } from "../TrackArtwork";
 import { useTrackContextMenu } from "../TrackContextMenu";
 import { useVideoSession, videoSessionManager } from "../../../player/videoSessionManager";
+import { triggerLightHaptic } from "../../utils/haptics";
 
 interface MobilePlayerBarProps {
   onOpenNowPlaying: () => void;
@@ -161,16 +162,19 @@ export function MobilePlayerBarInner({ onOpenNowPlaying, className }: MobilePlay
     const now = Date.now();
     if (now - lastPlayPauseTimeRef.current < 400) return;
     lastPlayPauseTimeRef.current = now;
+    triggerLightHaptic();
     playerController.togglePlayPause();
   };
 
   const handleNext = (e: React.MouseEvent) => {
     e.stopPropagation();
+    triggerLightHaptic();
     void playerController.skipToNext();
   };
 
   const handleToggleLike = (e: React.MouseEvent) => {
     e.stopPropagation();
+    triggerLightHaptic();
     toggleTrackLike(currentTrack);
   };
 
@@ -197,6 +201,7 @@ export function MobilePlayerBarInner({ onOpenNowPlaying, className }: MobilePlay
 
     // Horizontal swipe for skip tracks
     if (Math.abs(deltaX) > 50 && Math.abs(deltaX) > Math.abs(deltaY) && duration < 500) {
+      triggerLightHaptic();
       if (deltaX < 0) {
         void playerController.skipToNext();
       } else {
@@ -278,7 +283,7 @@ export function MobilePlayerBarInner({ onOpenNowPlaying, className }: MobilePlay
               onClick={handleToggleLike}
               onTouchStart={(e) => e.stopPropagation()}
               onTouchEnd={(e) => e.stopPropagation()}
-              className="flex size-9 items-center justify-center text-white/70 hover:text-white transition-colors"
+              className="flex size-9 items-center justify-center text-white/70 hover:text-white active:scale-[0.98] active:opacity-80 transition-[transform,opacity,color]"
               aria-label={isLiked ? "Unlike track" : "Like track"}
             >
               {isLiked ? (
@@ -294,7 +299,7 @@ export function MobilePlayerBarInner({ onOpenNowPlaying, className }: MobilePlay
               onClick={handlePlayPause}
               onTouchStart={(e) => e.stopPropagation()}
               onTouchEnd={(e) => e.stopPropagation()}
-              className="flex size-10 items-center justify-center text-white hover:text-white/80 active:scale-90 transition-transform"
+              className="flex size-10 items-center justify-center text-white hover:text-white/80 active:scale-90 active:opacity-80 transition-[transform,opacity]"
               aria-label={isPlaying ? "Pause" : "Play"}
             >
               {isLoading ? (
@@ -312,7 +317,7 @@ export function MobilePlayerBarInner({ onOpenNowPlaying, className }: MobilePlay
               onClick={handleNext}
               onTouchStart={(e) => e.stopPropagation()}
               onTouchEnd={(e) => e.stopPropagation()}
-              className="flex size-9 items-center justify-center text-white/80 hover:text-white active:scale-90 transition-transform"
+              className="flex size-9 items-center justify-center text-white/80 hover:text-white active:scale-90 active:opacity-80 transition-[transform,opacity]"
               aria-label="Next track"
             >
               <SkipNextIcon size={22} className="fill-white text-white" />

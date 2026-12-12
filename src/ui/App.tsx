@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion, MotionConfig } from "motion/react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Album, Artist, Playlist, SearchResults, SpeedDialItem, Track } from "../datasource/types";
@@ -38,7 +38,9 @@ const SpeedDialPage = lazy(() =>
   import("./pages/SpeedDialPage").then((m) => ({ default: m.SpeedDialPage })),
 );
 const LyricsView = lazy(() => import("./pages/LyricsView").then((m) => ({ default: m.LyricsView })));
-import { SearchOverlay } from "./components/SearchOverlay";
+const loadSearchOverlay = () =>
+  import("./components/SearchOverlay").then((m) => ({ default: m.SearchOverlay }));
+const SearchOverlay = lazy(loadSearchOverlay);
 const MobileNowPlayingModal = lazy(() =>
   import("./components/mobile/MobileNowPlayingModal").then((m) => ({
     default: m.MobileNowPlayingModal,
@@ -300,7 +302,7 @@ async function hasStoredYoutubeSession(): Promise<boolean> {
   return cookie[0].status === "fulfilled" && cookie[0].value !== null;
 }
 
-function MobileBottomNavHost({
+const MobileBottomNavHost = memo(function MobileBottomNavHost({
   tabView,
   onNavigateHome,
   onOpenSearch,
@@ -323,9 +325,9 @@ function MobileBottomNavHost({
       onOpenSettings={onOpenSettings}
     />
   );
-}
+});
 
-function SearchOverlayHost({
+const SearchOverlayHost = memo(function SearchOverlayHost({
   hiddenOnSettings,
   activeTabId,
   albums,
@@ -357,24 +359,26 @@ function SearchOverlayHost({
   const isSearchOpen = useIsSearchOpen();
   if (!isSearchOpen || hiddenOnSettings) return null;
   return (
-    <SearchOverlay
-      isOpen
-      activeTabId={activeTabId}
-      searchController={searchController}
-      albums={albums}
-      playlists={playlists}
-      onClose={onClose}
-      onDismiss={onDismiss}
-      onSubmit={onSubmit}
-      onPlayTrack={onPlayTrack}
-      onOpenAlbum={onOpenAlbum}
-      onOpenArtist={onOpenArtist}
-      onOpenPlaylist={onOpenPlaylist}
-      onQueryChange={onQueryChange}
-      onOpenBrowse={onOpenBrowse}
-    />
+    <Suspense fallback={null}>
+      <SearchOverlay
+        isOpen
+        activeTabId={activeTabId}
+        searchController={searchController}
+        albums={albums}
+        playlists={playlists}
+        onClose={onClose}
+        onDismiss={onDismiss}
+        onSubmit={onSubmit}
+        onPlayTrack={onPlayTrack}
+        onOpenAlbum={onOpenAlbum}
+        onOpenArtist={onOpenArtist}
+        onOpenPlaylist={onOpenPlaylist}
+        onQueryChange={onQueryChange}
+        onOpenBrowse={onOpenBrowse}
+      />
+    </Suspense>
   );
-}
+});
 
 export default function App() {
   useDisableContextMenu();
@@ -789,7 +793,7 @@ export default function App() {
   ].filter(Boolean).join(":");
 
   const lastHomeClickTimeRef = useRef<number>(0);
-  const handleNavigateHome = () => {
+  const handleNavigateHome = useCallback(() => {
     playerUIStore.setLyricsOpen(false);
     const scrollRoot = document.querySelector("[data-page-scroll-root]");
     if (activeTab?.view === "home") {
@@ -836,7 +840,7 @@ export default function App() {
     } else {
       window.scrollTo({ top: 0, behavior: "smooth" });
     }
-  };
+  }, [activeTab?.title, activeTab?.view, activeTabId, isMobile, navigateTab, tabs]);
 
   const backHandlerRef = useRef<() => boolean>(() => false);
   backHandlerRef.current = () => {
@@ -1230,11 +1234,12 @@ export default function App() {
     handleSearch(query, false);
   };
 
-  const handleNavigateArtist = (artist: Artist, openInNewTab = false) => {
+  const handleSearchRef = useRef<(query: string, openInNewTab: boolean) => void>(() => {});
+  const handleNavigateArtist = useCallback((artist: Artist, openInNewTab = false) => {
     playerUIStore.setLyricsOpen(false);
     playerUIStore.setMobileNowPlayingOpen(false);
     if (!artist.id) {
-      const fallbackToSearch = () => handleSearch(artist.name, openInNewTab);
+      const fallbackToSearch = () => handleSearchRef.current(artist.name, openInNewTab);
       void searchController.search(artist.name)
         .then((results) => {
           const normalizedName = artist.name.trim().toLocaleLowerCase();
@@ -1274,7 +1279,7 @@ export default function App() {
       artist,
       title: artist.name,
     });
-  };
+  }, [activeTabId, navigateTab, nextTabId]);
 
   /*
    * Memoized because `PlayerBar` hangs its whole connectivity chain off this identity:
@@ -1401,7 +1406,7 @@ export default function App() {
     return true;
   };
 
-  const handleSearch = (query: string, openInNewTab: boolean) => {
+  const handleSearch = useCallback((query: string, openInNewTab: boolean) => {
     playerUIStore.setLyricsOpen(false);
 
     if (looksLikeYouTubeLink(query)) {
@@ -1414,7 +1419,8 @@ export default function App() {
     }
 
     runSearch(query, openInNewTab);
-  };
+  }, [activeTabId, nextTabId, onboardingStep, navigateTab]);
+  handleSearchRef.current = handleSearch;
 
   const runSearch = (query: string, openInNewTab: boolean) => {
     let targetTabId = activeTabId;
@@ -1512,7 +1518,7 @@ export default function App() {
     setNextTabId((currentId) => currentId + 1);
   };
 
-  const handleOpenLibrary = () => {
+  const handleOpenLibrary = useCallback(() => {
     playerUIStore.setLyricsOpen(false);
     const libraryTab = tabs.find((tab) => tab.view === "library");
     if (libraryTab) {
@@ -1524,9 +1530,9 @@ export default function App() {
     setTabs((prevTabs) => [...prevTabs, { id: newId, view: "library", title: "Library" }]);
     setActiveTabId(newId);
     setNextTabId((currentId) => currentId + 1);
-  };
+  }, [nextTabId, tabs]);
 
-  const handleOpenBrowse = (browseTab?: string) => {
+  const handleOpenBrowse = useCallback((browseTab?: string) => {
     playerUIStore.setLyricsOpen(false);
     const existing = tabs.find((tab) => tab.view === "browse");
     if (existing) {
@@ -1556,7 +1562,7 @@ export default function App() {
     ]);
     setActiveTabId(newId);
     setNextTabId((currentId) => currentId + 1);
-  };
+  }, [nextTabId, tabs]);
 
   const handleCloseTab = (tabId: string) => {
     playerUIStore.setLyricsOpen(false);
@@ -1645,7 +1651,7 @@ export default function App() {
     if (previous) setOnboardingStep(previous);
   };
 
-  const handlePlaySearchTrack = async (track: Track) => {
+  const handlePlaySearchTrack = useCallback(async (track: Track) => {
     const stepAtStart = onboardingStep;
     const tabAtStart = activeTabId;
     const started = await playerController.playTrackById(track.id, undefined, true, false, undefined, {
@@ -1667,9 +1673,9 @@ export default function App() {
       setOnboardingStep("switch-back");
       playerUIStore.setSearchOpen(false);
     }
-  };
+  }, [activeTabId, onboardingFirstTabId, onboardingSecondTabId, onboardingStep]);
 
-  const handlePlaySearchResult = async (track: Track) => {
+  const handlePlaySearchResult = useCallback(async (track: Track) => {
     const stepAtStart = onboardingStep;
     const tabAtStart = activeTabId;
     const started = await playerController.playTrackById(track.id, undefined, true, false, undefined, {
@@ -1683,7 +1689,102 @@ export default function App() {
     if (stepAtStart === "play-second" && tabAtStart === onboardingSecondTabId) {
       setOnboardingStep("switch-back");
     }
-  };
+  }, [activeTabId, onboardingFirstTabId, onboardingSecondTabId, onboardingStep]);
+
+  const handleOpenArtist = useCallback(
+    (artist: Artist) => handleNavigateArtist(artist),
+    [handleNavigateArtist],
+  );
+
+  const handlePlaySearchTrackCallback = useCallback(
+    (track: Track) => {
+      void handlePlaySearchTrack(track);
+    },
+    [handlePlaySearchTrack],
+  );
+
+  const handleOpenMobileNowPlaying = useCallback(() => {
+    playerUIStore.setMobileNowPlayingOpen(true);
+  }, []);
+
+  const handleCloseQueuePanel = useCallback(() => {
+    setIsQueuePanelOpen(false);
+  }, [setIsQueuePanelOpen]);
+
+  const handleCloseLyricsPanel = useCallback(() => {
+    playerUIStore.setLyricsOpen(false);
+  }, []);
+
+  const handleOpenDownloads = useCallback(() => {
+    handleOpenBrowse("downloads");
+  }, [handleOpenBrowse]);
+
+  const handleMobileNavigateHome = useCallback(() => {
+    closeSearch();
+    handleNavigateHome();
+  }, [closeSearch, handleNavigateHome]);
+
+  const handleMobileOpenSearch = useCallback(() => {
+    if (activeTab?.view === "settings") {
+      handleNavigateHome();
+    }
+    openSearch();
+  }, [activeTab?.view, handleNavigateHome, openSearch]);
+
+  const handleMobileNavigateLibrary = useCallback(() => {
+    closeSearch();
+    handleOpenLibrary();
+  }, [closeSearch, handleOpenLibrary]);
+
+  const handleMobileOpenSettings = useCallback(() => {
+    closeSearch();
+    handleOpenSettings();
+  }, [closeSearch, handleOpenSettings]);
+
+  const fallbackSearchResults = useMemo<SearchResults>(
+    () => ({
+      artists: [],
+      tracks: activeTab?.searchResults ?? [],
+      albums: [],
+      playlists: [],
+    }),
+    [activeTab?.searchResults],
+  );
+
+  const searchOverlayAlbums = useMemo(
+    () => libraryState.library?.albums ?? [],
+    [libraryState.library?.albums],
+  );
+
+  const searchOverlayPlaylists = useMemo(
+    () => libraryState.library?.playlists ?? [],
+    [libraryState.library?.playlists],
+  );
+
+  useEffect(() => {
+    let idleId: number | null = null;
+    let timeoutId: number | null = null;
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    const preload = () => {
+      void loadSearchOverlay();
+    };
+    if (typeof win.requestIdleCallback === "function") {
+      idleId = win.requestIdleCallback(preload, { timeout: 2500 });
+    } else {
+      timeoutId = window.setTimeout(preload, 1500);
+    }
+    return () => {
+      if (idleId !== null && typeof win.cancelIdleCallback === "function") {
+        win.cancelIdleCallback(idleId);
+      }
+      if (timeoutId !== null) {
+        window.clearTimeout(timeoutId);
+      }
+    };
+  }, []);
 
   const dismissSearch = useCallback(() => {
     playerUIStore.setSearchOpen(false);
@@ -2327,7 +2428,7 @@ export default function App() {
         onSwitchTab={handleSwitchTab}
         onReorderTab={handleReorderTab}
         onOpenSettings={handleOpenSettings}
-        onOpenDownloads={() => handleOpenBrowse("downloads")}
+        onOpenDownloads={handleOpenDownloads}
         onboardingFirstTabId={onboardingStep ? onboardingFirstTabId : undefined}
       />
       )}
@@ -2363,7 +2464,7 @@ export default function App() {
             spring on top of it. Removing the mirror is what makes closing start immediately.
           */
           rightPanel={isQueuePanelOpen ? (
-            <QueuePanel onClose={() => setIsQueuePanelOpen(false)} />
+            <QueuePanel onClose={handleCloseQueuePanel} />
           ) : undefined}
         >
 {/* <ExpandedPlayerBar 
@@ -2394,7 +2495,7 @@ export default function App() {
               exit={{ opacity: 0 }}
               transition={{ duration: 0.15, ease: "easeOut" }}
             >
-              <LyricsView onClose={() => playerUIStore.setLyricsOpen(false)} />
+              <LyricsView onClose={handleCloseLyricsPanel} />
             </motion.div>
           ) : (
           <motion.div
@@ -2462,23 +2563,18 @@ export default function App() {
                 track={activeTab.relatedTrack}
                 playerController={playerController}
                 onOpenAlbum={handleNavigateAlbum}
-                onOpenArtist={(artist) => handleNavigateArtist(artist)}
+                onOpenArtist={handleOpenArtist}
                 onOpenPlaylist={handleNavigatePlaylist}
               />
             )}
             {activeTab?.view === "search" && (
               <SearchResultsPage
                 query={activeTab.searchQuery ?? ""}
-                results={activeTab.mixedSearchResults ?? {
-                  artists: [],
-                  tracks: activeTab.searchResults ?? [],
-                  albums: [],
-                  playlists: [],
-                }}
+                results={activeTab.mixedSearchResults ?? fallbackSearchResults}
                 isLoading={activeTab.searchLoading ?? false}
                 playerController={playerController}
                 onPlayTrack={handlePlaySearchResult}
-                onOpenArtist={(artist) => handleNavigateArtist(artist)}
+                onOpenArtist={handleOpenArtist}
                 onOpenAlbum={handleNavigateAlbum}
                 onOpenPlaylist={handleNavigatePlaylist}
                 onEditSearch={openSearch}
@@ -2490,7 +2586,7 @@ export default function App() {
                 libraryController={libraryController}
                 playerController={playerController}
                 onOpenAlbum={handleNavigateAlbum}
-                onOpenArtist={(artist) => handleNavigateArtist(artist)}
+                onOpenArtist={handleOpenArtist}
                 onOpenPlaylist={handleNavigatePlaylist}
               />
             )}
@@ -2501,7 +2597,7 @@ export default function App() {
                 playerController={playerController}
                 libraryController={libraryController}
                 onOpenAlbum={handleNavigateAlbum}
-                onOpenArtist={(artist) => handleNavigateArtist(artist)}
+                onOpenArtist={handleOpenArtist}
                 onOpenPlaylist={handleNavigatePlaylist}
               />
             )}
@@ -2556,35 +2652,21 @@ export default function App() {
           <>
             <div className="fixed bottom-0 inset-x-0 z-40 flex flex-col pointer-events-none">
               <div className="pointer-events-auto w-full px-2 pb-1.5">
-                <MobilePlayerBar onOpenNowPlaying={() => playerUIStore.setMobileNowPlayingOpen(true)} />
+                <MobilePlayerBar onOpenNowPlaying={handleOpenMobileNowPlaying} />
               </div>
               <div className="pointer-events-auto w-full">
                 <MobileBottomNavHost
                   tabView={activeTab?.view ?? "home"}
-                  onNavigateHome={() => {
-                    closeSearch();
-                    handleNavigateHome();
-                  }}
-                  onOpenSearch={() => {
-                    if (activeTab?.view === "settings") {
-                      handleNavigateHome();
-                    }
-                    openSearch();
-                  }}
-                  onNavigateLibrary={() => {
-                    closeSearch();
-                    handleOpenLibrary();
-                  }}
-                  onOpenSettings={() => {
-                    closeSearch();
-                    handleOpenSettings();
-                  }}
+                  onNavigateHome={handleMobileNavigateHome}
+                  onOpenSearch={handleMobileOpenSearch}
+                  onNavigateLibrary={handleMobileNavigateLibrary}
+                  onOpenSettings={handleMobileOpenSettings}
                 />
               </div>
             </div>
             <Suspense fallback={null}>
               <MobileNowPlayingModal
-                onOpenArtist={(artist) => handleNavigateArtist(artist)}
+                onOpenArtist={handleOpenArtist}
               />
             </Suspense>
           </>
@@ -2613,14 +2695,14 @@ export default function App() {
       <SearchOverlayHost
         hiddenOnSettings={activeTab?.view === "settings"}
         activeTabId={activeTabId}
-        albums={libraryState.library?.albums ?? []}
-        playlists={libraryState.library?.playlists ?? []}
+        albums={searchOverlayAlbums}
+        playlists={searchOverlayPlaylists}
         onClose={closeSearch}
         onDismiss={dismissSearch}
         onSubmit={handleSearch}
-        onPlayTrack={(track) => void handlePlaySearchTrack(track)}
+        onPlayTrack={handlePlaySearchTrackCallback}
         onOpenAlbum={handleNavigateAlbum}
-        onOpenArtist={(artist) => handleNavigateArtist(artist)}
+        onOpenArtist={handleOpenArtist}
         onOpenPlaylist={handleNavigatePlaylist}
         onQueryChange={setOnboardingSearchQuery}
         onOpenBrowse={handleOpenBrowse}

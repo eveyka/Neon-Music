@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { memo, useRef } from "react";
 import {
   HomeActiveIcon,
   HomeIcon,
@@ -20,7 +20,7 @@ interface MobileBottomNavProps {
   className?: string;
 }
 
-export function MobileBottomNav({
+export const MobileBottomNav = memo(function MobileBottomNav({
   activeView,
   onNavigateHome,
   onOpenSearch,
@@ -136,4 +136,4 @@ export function MobileBottomNav({
       ))}
     </nav>
   );
-}
+});

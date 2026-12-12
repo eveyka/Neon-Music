@@ -45,6 +45,7 @@ import { useArtistNavigation } from "../ArtistLinks";
 import { TrackArtwork } from "../TrackArtwork";
 import { getArtworkUrlCandidates } from "../../../datasource/youtube/artwork";
 import { shareContent } from "../../../internal/share";
+import { triggerLightHaptic } from "../../utils/haptics";
 import { SeekBar } from "../player/SeekBar";
 import { useTrackContextMenu } from "../TrackContextMenu";
 import { formatMinutesSeconds } from "@/lib/utils";
@@ -562,6 +563,8 @@ export function MobileNowPlayingModal({
   const sheetTouchStartXRef = useRef<number | null>(null);
   const sheetInitialPxRef = useRef<number>(0);
   const isSheetDraggingRef = useRef(false);
+  const dragRafRef = useRef<number | null>(null);
+  const isDraggingRef = useRef(false);
 
   // Double-tap 5-sec skip state & refs
   const [skipAnimation, setSkipAnimation] = useState<{
@@ -909,9 +912,9 @@ export function MobileNowPlayingModal({
   }, [showModalVideo, isVideoFullscreen, isVideoZoomedFill]);
 
   // Live YouTube Ambient Light: samples current video frames onto a 48x27 GPU-blurred canvas
-  // surrounding top, bottom, left, and right of the video stage (~18fps, 0% CPU when hidden or fullscreen).
+  // surrounding top, bottom, left, and right of the video stage (~18fps, 0% CPU when hidden, closed, fullscreen, or dragging).
   useEffect(() => {
-    if (!showModalVideo || !videoFrameReady || isVideoFullscreen) return;
+    if (!isOpen || !showModalVideo || !videoFrameReady || isVideoFullscreen) return;
     const canvas = ambientCanvasRef.current;
     const videoEl = videoSessionManager.getVideoElement();
     if (!canvas || !videoEl) return;
@@ -922,9 +925,23 @@ export function MobileNowPlayingModal({
     let rafId = 0;
     let lastDraw = 0;
     const drawAmbient = (now: number) => {
+      if (document.hidden) {
+        rafId = 0;
+        return;
+      }
       rafId = window.requestAnimationFrame(drawAmbient);
       if (now - lastDraw < 55) return;
-      if (document.hidden || videoEl.readyState < 2) return;
+      if (
+        dragRafRef.current !== null ||
+        modalDragRef.current?.active ||
+        isSheetDraggingRef.current ||
+        pinchActiveRef.current ||
+        isDraggingRef.current ||
+        artworkTouchStartRef.current !== null
+      ) {
+        return;
+      }
+      if (videoEl.readyState < 2) return;
       lastDraw = now;
       try {
         ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
@@ -933,11 +950,27 @@ export function MobileNowPlayingModal({
       }
     };
 
-    rafId = window.requestAnimationFrame(drawAmbient);
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        if (rafId) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else if (!rafId) {
+        lastDraw = 0;
+        rafId = window.requestAnimationFrame(drawAmbient);
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    if (!document.hidden) {
+      rafId = window.requestAnimationFrame(drawAmbient);
+    }
     return () => {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
       if (rafId) window.cancelAnimationFrame(rafId);
     };
-  }, [showModalVideo, videoFrameReady]);
+  }, [isOpen, showModalVideo, videoFrameReady, isVideoFullscreen]);
 
   // Auto-hide quality controls 3s after appearing (unless quality dropdown is open)
   useEffect(() => {
@@ -1075,6 +1108,7 @@ export function MobileNowPlayingModal({
   const handleToggleLike = (e: React.MouseEvent) => {
     e.stopPropagation();
     if (!currentTrack || currentTrack.source === "local") return;
+    triggerLightHaptic();
     if (isDisliked) setIsDisliked(false);
     void toggleTrackLike(currentTrack);
   };
@@ -1598,9 +1632,7 @@ export function MobileNowPlayingModal({
       currentShift: number;
     }>;
   } | null>(null);
-  const dragRafRef = useRef<number | null>(null);
   const dropTargetRef = useRef<{ index: number; insertAfter: boolean } | null>(null);
-  const isDraggingRef = useRef(false);
   const dragRowElRef = useRef<HTMLElement | null>(null);
   const queueScrollContainerRef = useRef<HTMLDivElement | null>(null);
 
@@ -1859,7 +1891,8 @@ export function MobileNowPlayingModal({
                 width={64}
                 height={36}
                 aria-hidden="true"
-                className="absolute inset-0 -z-20 size-full pointer-events-none scale-110 object-cover opacity-75 blur-[18px] saturate-150 brightness-110 transform-gpu"
+                className="absolute inset-0 -z-20 size-full pointer-events-none scale-110 object-cover opacity-75 blur-[16px] saturate-150 transform-gpu"
+                style={{ transform: "translateZ(0)" }}
               />
               <div className="absolute inset-0 -z-10 pointer-events-none bg-gradient-to-b from-black/35 via-[#0a0a0a]/45 to-[#050505]/85" />
             </>
@@ -1869,9 +1902,10 @@ export function MobileNowPlayingModal({
                 <div
                   key={ambientArtworkUrl}
                   aria-hidden="true"
-                  className="absolute inset-0 -z-20 pointer-events-none scale-115 bg-cover bg-center opacity-75 blur-[20px] saturate-150 brightness-110 transform-gpu transition-opacity duration-300"
+                  className="absolute inset-0 -z-20 pointer-events-none scale-115 bg-cover bg-center opacity-75 blur-[18px] saturate-150 transform-gpu"
                   style={{
                     backgroundImage: `url("${ambientArtworkUrl}")`,
+                    transform: "translateZ(0)",
                   }}
                 />
               )}
@@ -2013,7 +2047,7 @@ export function MobileNowPlayingModal({
                               className="size-full bg-black transition-transform duration-150 ease-out will-change-transform"
                             />
                             {isVideoFullscreen && zoomToastLabel && (
-                              <div className="pointer-events-none absolute top-6 left-1/2 -translate-x-1/2 z-30 rounded-full bg-black/75 border border-white/15 px-3.5 py-1 text-xs font-semibold text-white shadow-lg backdrop-blur-md">
+                              <div className="pointer-events-none absolute top-6 left-1/2 -translate-x-1/2 z-30 rounded-full bg-black/80 border border-white/15 px-3.5 py-1 text-xs font-semibold text-white shadow-lg">
                                 {zoomToastLabel}
                               </div>
                             )}
@@ -2050,7 +2084,7 @@ export function MobileNowPlayingModal({
                                         setShowQualityMenu((prev) => !prev);
                                       }}
                                       className={cn(
-                                        "rounded-full bg-black/70 font-semibold text-white/95 border border-white/15 backdrop-blur-md active:scale-95 transition-transform",
+                                        "rounded-full bg-black/80 font-semibold text-white/95 border border-white/15 active:scale-95 active:opacity-80 transition-[transform,opacity]",
                                         isVideoFullscreen ? "px-3 py-1.5 text-xs shadow-lg" : "px-2.5 py-1 text-[11px]",
                                       )}
                                     >
@@ -2059,7 +2093,7 @@ export function MobileNowPlayingModal({
                                     {showQualityMenu && (
                                       <div
                                         className={cn(
-                                          "absolute right-0 flex flex-col overflow-hidden rounded-xl bg-black/90 border border-white/15 shadow-xl backdrop-blur-md min-w-[76px]",
+                                          "absolute right-0 flex flex-col overflow-hidden rounded-xl bg-black/90 border border-white/15 shadow-xl min-w-[76px]",
                                           isVideoFullscreen ? "bottom-full mb-2" : "mt-1.5",
                                         )}
                                       >
@@ -2100,7 +2134,7 @@ export function MobileNowPlayingModal({
                                     setIsVideoFullscreen((prev) => !prev);
                                   }}
                                   className={cn(
-                                    "flex items-center justify-center rounded-full bg-black/70 text-white/95 border border-white/15 backdrop-blur-md active:scale-95 transition-transform",
+                                    "flex items-center justify-center rounded-full bg-black/80 text-white/95 border border-white/15 active:scale-95 active:opacity-80 transition-[transform,opacity]",
                                     isVideoFullscreen ? "size-10 shadow-lg" : "size-7",
                                   )}
                                   aria-label={isVideoFullscreen ? "Exit portrait fullscreen" : "Portrait fullscreen"}
@@ -2140,9 +2174,10 @@ export function MobileNowPlayingModal({
                                     type="button"
                                     onClick={() => {
                                       setShowVideoControls(true);
+                                      triggerLightHaptic();
                                       void playerController.skipToPrevious();
                                     }}
-                                    className="flex size-10 items-center justify-center rounded-full bg-white/15 text-white active:scale-90 transition-transform"
+                                    className="flex size-10 items-center justify-center rounded-full bg-white/15 text-white active:scale-90 active:opacity-80 transition-[transform,opacity]"
                                     aria-label="Previous"
                                   >
                                     <SkipPreviousIcon size={20} />
@@ -2151,9 +2186,10 @@ export function MobileNowPlayingModal({
                                     type="button"
                                     onClick={() => {
                                       setShowVideoControls(true);
+                                      triggerLightHaptic();
                                       void playerController.togglePlayPause();
                                     }}
-                                    className="flex size-12 items-center justify-center rounded-full bg-white text-black shadow-lg active:scale-90 transition-transform"
+                                    className="flex size-12 items-center justify-center rounded-full bg-white text-black shadow-lg active:scale-90 active:opacity-80 transition-[transform,opacity]"
                                     aria-label={isPlaying ? "Pause" : "Play"}
                                   >
                                     {isPlaying ? <PauseActiveIcon size={22} /> : <PlayActiveIcon size={22} />}
@@ -2162,9 +2198,10 @@ export function MobileNowPlayingModal({
                                     type="button"
                                     onClick={() => {
                                       setShowVideoControls(true);
+                                      triggerLightHaptic();
                                       void playerController.skipToNext();
                                     }}
-                                    className="flex size-10 items-center justify-center rounded-full bg-white/15 text-white active:scale-90 transition-transform"
+                                    className="flex size-10 items-center justify-center rounded-full bg-white/15 text-white active:scale-90 active:opacity-80 transition-[transform,opacity]"
                                     aria-label="Next"
                                   >
                                     <SkipNextIcon size={20} />
@@ -2226,7 +2263,7 @@ export function MobileNowPlayingModal({
                           )}
                         >
                           <div className="flex flex-col items-center justify-center gap-1.5 animate-in zoom-in-90 fade-in duration-150">
-                            <div className="flex size-11 items-center justify-center rounded-full bg-white/25 backdrop-blur-md text-white border border-white/30 shadow-lg">
+                            <div className="flex size-11 items-center justify-center rounded-full bg-black/75 text-white border border-white/30 shadow-lg">
                               <span className="text-sm font-black tracking-wider">
                                 {skipAnimation.side === "right" ? "+5s" : "-5s"}
                               </span>
@@ -2435,11 +2472,12 @@ export function MobileNowPlayingModal({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
+                          triggerLightHaptic();
                           void playerController.skipToPrevious();
                         }}
                         onTouchStart={(e) => e.stopPropagation()}
                         onTouchEnd={(e) => e.stopPropagation()}
-                        className="flex size-12 items-center justify-center text-white transition-all active:scale-85 duration-100 ease-out hover:opacity-80"
+                        className="flex size-12 items-center justify-center text-white transition-all active:scale-85 active:opacity-80 duration-100 ease-out hover:opacity-80"
                         aria-label="Previous track"
                       >
                         <SkipPreviousIcon size={32} />
@@ -2450,11 +2488,12 @@ export function MobileNowPlayingModal({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
+                          triggerLightHaptic();
                           void playerController.togglePlayPause();
                         }}
                         onTouchStart={(e) => e.stopPropagation()}
                         onTouchEnd={(e) => e.stopPropagation()}
-                        className="flex size-16 items-center justify-center rounded-full bg-white text-black shadow-2xl active:scale-90 duration-100 ease-out transition-transform"
+                        className="flex size-16 items-center justify-center rounded-full bg-white text-black shadow-2xl active:scale-90 active:opacity-80 duration-100 ease-out transition-[transform,opacity]"
                         aria-label={isPlaying ? "Pause" : "Play"}
                       >
                         {isLoading ? (
@@ -2471,11 +2510,12 @@ export function MobileNowPlayingModal({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
+                          triggerLightHaptic();
                           void playerController.skipToNext();
                         }}
                         onTouchStart={(e) => e.stopPropagation()}
                         onTouchEnd={(e) => e.stopPropagation()}
-                        className="flex size-12 items-center justify-center text-white transition-all active:scale-85 duration-100 ease-out hover:opacity-80"
+                        className="flex size-12 items-center justify-center text-white transition-all active:scale-85 active:opacity-80 duration-100 ease-out hover:opacity-80"
                         aria-label="Next track"
                       >
                         <SkipNextIcon size={32} />
@@ -2692,7 +2732,7 @@ export function MobileNowPlayingModal({
                     <button
                       type="button"
                       onClick={resumeLyricsFollow}
-                      className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 rounded-full bg-white/15 backdrop-blur-md border border-white/20 px-3.5 py-1.5 text-xs font-semibold text-white shadow-lg active:scale-95 transition-all"
+                      className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 rounded-full bg-black/80 border border-white/20 px-3.5 py-1.5 text-xs font-semibold text-white shadow-lg active:scale-95 active:opacity-80 transition-all"
                     >
                       <RefreshIcon size={13} />
                       Back to current line
@@ -2853,16 +2893,22 @@ export function MobileNowPlayingModal({
                   <div className="flex items-center justify-between pb-1">
                     <button
                       type="button"
-                      onClick={() => void playerController.skipToPrevious()}
-                      className="flex size-10 items-center justify-center text-white transition-transform active:scale-90"
+                      onClick={() => {
+                        triggerLightHaptic();
+                        void playerController.skipToPrevious();
+                      }}
+                      className="flex size-10 items-center justify-center text-white transition-[transform,opacity] active:scale-90 active:opacity-80"
                       aria-label="Previous track"
                     >
                       <SkipPreviousIcon size={26} />
                     </button>
                     <button
                       type="button"
-                      onClick={() => void playerController.togglePlayPause()}
-                      className="flex size-13 items-center justify-center rounded-full bg-white text-black shadow-xl transition-transform active:scale-90"
+                      onClick={() => {
+                        triggerLightHaptic();
+                        void playerController.togglePlayPause();
+                      }}
+                      className="flex size-13 items-center justify-center rounded-full bg-white text-black shadow-xl transition-[transform,opacity] active:scale-90 active:opacity-80"
                       aria-label={isPlaying ? "Pause" : "Play"}
                     >
                       {isPlaying ? (
@@ -2873,8 +2919,11 @@ export function MobileNowPlayingModal({
                     </button>
                     <button
                       type="button"
-                      onClick={() => void playerController.skipToNext()}
-                      className="flex size-10 items-center justify-center text-white transition-transform active:scale-90"
+                      onClick={() => {
+                        triggerLightHaptic();
+                        void playerController.skipToNext();
+                      }}
+                      className="flex size-10 items-center justify-center text-white transition-[transform,opacity] active:scale-90 active:opacity-80"
                       aria-label="Next track"
                     >
                       <SkipNextIcon size={26} />
@@ -2942,8 +2991,11 @@ export function MobileNowPlayingModal({
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => void playerController.togglePlayPause()}
-                      className="flex size-9 items-center justify-center text-white hover:opacity-80 active:scale-90"
+                      onClick={() => {
+                        triggerLightHaptic();
+                        void playerController.togglePlayPause();
+                      }}
+                      className="flex size-9 items-center justify-center text-white hover:opacity-80 active:scale-90 active:opacity-80"
                       aria-label={isPlaying ? "Pause" : "Play"}
                     >
                       {isPlaying ? <PauseActiveIcon size={22} /> : <PlayActiveIcon size={22} />}
