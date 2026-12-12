@@ -102,7 +102,6 @@ class MediaPlaybackService : Service() {
                             }
                         }
                         svc.acquireWakeLock()
-                        svc.syncServiceKeepalive()
                         if (!svc.isPlaying || svc.currentPlaybackState != "playing") {
                             svc.isPlaying = true
                             svc.currentPlaybackState = "playing"
@@ -230,7 +229,6 @@ class MediaPlaybackService : Service() {
     }
 
     private var wakeLock: PowerManager.WakeLock? = null
-    private var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
     private var mediaSession: MediaSessionCompat? = null
     private val imageExecutor = Executors.newSingleThreadExecutor()
     private val nativeCommandExecutor = Executors.newSingleThreadExecutor()
@@ -331,7 +329,6 @@ class MediaPlaybackService : Service() {
             acquireWakeLock()
             requestAudioFocus()
             registerNoisyReceiver()
-            syncServiceKeepalive()
             MainActivity.instance?.setMediaPlaybackActive(true)
             updateNotification()
 
@@ -534,7 +531,9 @@ class MediaPlaybackService : Service() {
     private var currentArtworkUrl: String? = null
     @Volatile
     private var currentArtworkBitmap: Bitmap? = null
+    @Volatile
     private var loadingArtworkUrl: String? = null
+    @Volatile
     private var failedArtworkUrl: String? = null
     private var cachedFallbackIcon: Bitmap? = null
     private var durationSec: Long = 0L
@@ -545,36 +544,6 @@ class MediaPlaybackService : Service() {
     private var isStopping: Boolean = false
 
     override fun onBind(intent: Intent?): IBinder? = null
-
-    private val serviceKeepaliveHandler = Handler(Looper.getMainLooper())
-    private var serviceKeepaliveActive = false
-    private val serviceKeepaliveRunnable = object : Runnable {
-        override fun run() {
-            if (!isPlaying && currentPlaybackState != "playing" && currentPlaybackState != "loading") {
-                serviceKeepaliveActive = false
-                return
-            }
-            val act = MainActivity.instance
-            if (act != null && !act.isAppInteractiveAndForeground()) {
-                try {
-                    act.pumpBackgroundWebView()
-                } catch (_: Throwable) {}
-            }
-            serviceKeepaliveHandler.postDelayed(this, 10000L)
-        }
-    }
-
-    private fun syncServiceKeepalive() {
-        val shouldRun = isPlaying || currentPlaybackState == "playing" || currentPlaybackState == "loading"
-        if (shouldRun && !serviceKeepaliveActive) {
-            serviceKeepaliveActive = true
-            serviceKeepaliveHandler.removeCallbacks(serviceKeepaliveRunnable)
-            serviceKeepaliveHandler.post(serviceKeepaliveRunnable)
-        } else if (!shouldRun && serviceKeepaliveActive) {
-            serviceKeepaliveActive = false
-            serviceKeepaliveHandler.removeCallbacks(serviceKeepaliveRunnable)
-        }
-    }
 
     override fun onCreate() {
         super.onCreate()
@@ -590,7 +559,6 @@ class MediaPlaybackService : Service() {
             setupTelephonyListener()
             registerAudioRouteMonitoring()
             updateNotification()
-            syncServiceKeepalive()
         } catch (e: Throwable) {
             e.printStackTrace()
         }
@@ -981,7 +949,6 @@ class MediaPlaybackService : Service() {
         MainActivity.instance?.setMediaPlaybackActive(true)
         sendMediaCommand("play")
         MainActivity.instance?.pumpBackgroundWebView()
-        syncServiceKeepalive()
         updateNotification()
     }
 
@@ -1006,7 +973,6 @@ class MediaPlaybackService : Service() {
         releaseWakeLock()
         unregisterNoisyReceiver()
         sendMediaCommand("pause")
-        syncServiceKeepalive()
         updateNotification()
     }
 
@@ -1063,7 +1029,6 @@ class MediaPlaybackService : Service() {
         isPlaybackActive = false
         currentPlaybackState = "paused"
         isForegroundStarted = false
-        syncServiceKeepalive()
         sendMediaCommand("pause")
         abandonAudioFocus()
         unregisterNoisyReceiver()
@@ -1152,7 +1117,6 @@ class MediaPlaybackService : Service() {
             releaseWakeLock()
             unregisterNoisyReceiver()
         }
-        syncServiceKeepalive()
 
         if (metadataChanged || playStateChanged || !isForegroundStarted) {
             if (!newArtworkUrl.isNullOrBlank()) {
@@ -1327,15 +1291,14 @@ class MediaPlaybackService : Service() {
                     // try next candidate
                 }
             }
-            if (loadingArtworkUrl == url) {
+            resumeHandler.post {
+                if (loadingArtworkUrl != url) return@post
                 loadingArtworkUrl = null
                 if (loaded != null) {
-                    resumeHandler.post {
-                        currentArtworkUrl = url
-                        currentArtworkBitmap = loaded
-                        failedArtworkUrl = null
-                        updateNotification()
-                    }
+                    currentArtworkUrl = url
+                    currentArtworkBitmap = loaded
+                    failedArtworkUrl = null
+                    updateNotification()
                 } else {
                     failedArtworkUrl = url
                 }
@@ -1365,13 +1328,6 @@ class MediaPlaybackService : Service() {
                     }
                 }
             } catch (_: Exception) {}
-            try {
-                wifiLock?.let {
-                    if (it.isHeld) {
-                        it.release()
-                    }
-                }
-            } catch (_: Exception) {}
         }
     }
 
@@ -1389,23 +1345,6 @@ class MediaPlaybackService : Service() {
         if (wakeLock?.isHeld == false) {
             wakeLock?.acquire(12 * 60 * 60 * 1000L) // 12 hours max
         }
-        try {
-            if (wifiLock == null) {
-                val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
-                @Suppress("DEPRECATION")
-                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-                } else {
-                    android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF
-                }
-                wifiLock = wifiManager?.createWifiLock(mode, "Neno:AudioPlaybackWifiLock")?.apply {
-                    setReferenceCounted(false)
-                }
-            }
-            if (wifiLock?.isHeld == false) {
-                wifiLock?.acquire()
-            }
-        } catch (_: Exception) {}
     }
 
     private fun releaseWakeLock(immediate: Boolean = false) {
@@ -1413,13 +1352,6 @@ class MediaPlaybackService : Service() {
             wakeLockReleaseHandler.removeCallbacks(wakeLockReleaseRunnable)
             try {
                 wakeLock?.let {
-                    if (it.isHeld) {
-                        it.release()
-                    }
-                }
-            } catch (_: Exception) {}
-            try {
-                wifiLock?.let {
                     if (it.isHeld) {
                         it.release()
                     }
@@ -1627,7 +1559,6 @@ class MediaPlaybackService : Service() {
         isPlaybackActive = false
         isServiceRunning = false
         isForegroundStarted = false
-        serviceKeepaliveActive = false
         stopCallModeMonitoring()
         stopTelephonyListener()
         pendingResumeRunnable?.let { resumeHandler.removeCallbacks(it) }
@@ -1637,7 +1568,6 @@ class MediaPlaybackService : Service() {
         isInterruptedByAudioFocus = false
         isInterruptedByBluetoothShift = false
         isCallOngoing = false
-        serviceKeepaliveHandler.removeCallbacks(serviceKeepaliveRunnable)
         wakeLockReleaseHandler.removeCallbacks(wakeLockReleaseRunnable)
         abandonAudioFocus()
         unregisterNoisyReceiver()

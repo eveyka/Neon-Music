@@ -24,6 +24,22 @@ fn is_expiring_stream_source(source: &NativeAudioSource) -> bool {
     matches!(source, NativeAudioSource::Stream { .. })
 }
 
+fn trim_old_tracks_if_needed(guard: &mut BackgroundQueueInner) {
+    if guard.tracks.len() <= 200 {
+        return;
+    }
+    let Some(current_idx) = guard
+        .current_track_id
+        .as_deref()
+        .and_then(|id| guard.tracks.iter().position(|t| t.track_id == id))
+    else {
+        return;
+    };
+    if current_idx > 50 {
+        guard.tracks.drain(0..(current_idx - 30));
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct NativeQueueSyncPayload {
@@ -504,6 +520,7 @@ async fn advance_after_ended(
                             guard.tracks.push(rt);
                         }
                     }
+                    trim_old_tracks_if_needed(&mut guard);
                     candidates = build_next_candidates(&guard, ended_track_id);
                 }
             }
@@ -555,6 +572,7 @@ async fn advance_after_ended(
                                     guard.tracks.push(rt);
                                 }
                             }
+                            trim_old_tracks_if_needed(&mut guard);
                         }
                     }
                     for candidate in fresh_candidates.iter().take(3) {
@@ -710,12 +728,7 @@ pub(crate) async fn handle_native_media_command(app: &AppHandle, command: &str) 
                 let resume = guard.last_known_playing && !guard.user_paused;
                 guard.advance_in_flight = resume;
                 (
-                    current_track_meta(&guard).map(|mut m| {
-                        if m.source.as_ref().is_some_and(is_expiring_stream_source) {
-                            m.source = None;
-                        }
-                        m
-                    }),
+                    current_track_meta(&guard),
                     guard.audio_generation,
                     resume,
                 )
@@ -743,8 +756,63 @@ async fn skip_in_native_queue(app: &AppHandle, delta: isize) -> bool {
     let Some(manager) = app.try_state::<BackgroundQueueManager>() else {
         return false;
     };
+    let Some(native_audio) = app.try_state::<audio::NativeAudio>() else {
+        return false;
+    };
     let inner_arc = Arc::clone(&manager.inner);
-    let (candidate, seq) = {
+
+    if delta < 0 {
+        let pos = audio::request(&native_audio, audio::Command::QueryPosition).unwrap_or(0.0);
+        let should_restart_current = if pos > 3.0 {
+            true
+        } else {
+            let Ok(guard) = inner_arc.lock() else {
+                return false;
+            };
+            if guard.advance_in_flight || guard.tracks.is_empty() {
+                return false;
+            }
+            let current_idx = guard
+                .current_track_id
+                .as_deref()
+                .and_then(|id| guard.tracks.iter().position(|t| t.track_id == id))
+                .unwrap_or(0) as isize;
+            guard.repeat_mode != "repeat-all" && current_idx + delta < 0
+        };
+
+        if should_restart_current {
+            let seek_ok = matches!(
+                audio::request(&native_audio, |reply| audio::Command::Seek {
+                    seconds: 0.0,
+                    reply,
+                }),
+                Ok(Ok(()))
+            );
+            if seek_ok {
+                if let Ok(guard) = inner_arc.lock() {
+                    if let Some(track) = current_track_meta(&guard) {
+                        let is_playing = guard.last_known_playing && !guard.user_paused;
+                        notify_platform_media(
+                            &track,
+                            is_playing,
+                            0,
+                            if is_playing { "playing" } else { "paused" },
+                        );
+                    }
+                    emit_sync_state(app, &guard);
+                }
+                return true;
+            }
+        }
+    }
+
+    enum SkipPlan {
+        Track(BackgroundQueueTrack, u64),
+        FetchRadio(String, u64),
+        None,
+    }
+
+    let plan = {
         let Ok(mut guard) = inner_arc.lock() else {
             return false;
         };
@@ -760,16 +828,76 @@ async fn skip_in_native_queue(app: &AppHandle, delta: isize) -> bool {
         let mut target_idx = current_idx + delta;
         if guard.repeat_mode == "repeat-all" {
             target_idx = target_idx.rem_euclid(len);
-        } else if target_idx < 0 || target_idx >= len {
-            return false;
+        } else if target_idx < 0 {
+            target_idx = current_idx;
         }
-        guard.user_paused = false;
-        guard.advance_in_flight = true;
-        guard.audio_generation = guard.audio_generation.saturating_add(1);
-        (guard.tracks[target_idx as usize].clone(), guard.audio_generation)
+
+        if target_idx < len {
+            guard.user_paused = false;
+            guard.advance_in_flight = true;
+            guard.audio_generation = guard.audio_generation.saturating_add(1);
+            SkipPlan::Track(guard.tracks[target_idx as usize].clone(), guard.audio_generation)
+        } else {
+            let current_id = guard
+                .current_track_id
+                .clone()
+                .or_else(|| guard.tracks.last().map(|t| t.track_id.clone()))
+                .unwrap_or_default();
+            if guard.autoplay_enabled
+                && guard.repeat_mode != "repeat-one"
+                && !current_id.is_empty()
+                && !is_local_track_id(&current_id)
+            {
+                guard.user_paused = false;
+                guard.advance_in_flight = true;
+                guard.audio_generation = guard.audio_generation.saturating_add(1);
+                SkipPlan::FetchRadio(current_id, guard.audio_generation)
+            } else {
+                SkipPlan::None
+            }
+        }
     };
-    let _in_flight_guard = InFlightGuard(Arc::clone(&inner_arc));
-    try_load_and_play_track(app, &inner_arc, &candidate, seq, 0.0, true).await
+
+    match plan {
+        SkipPlan::Track(candidate, seq) => {
+            let _in_flight_guard = InFlightGuard(Arc::clone(&inner_arc));
+            try_load_and_play_track(app, &inner_arc, &candidate, seq, 0.0, true).await
+        }
+        SkipPlan::FetchRadio(current_track_id, seq) => {
+            let _in_flight_guard = InFlightGuard(Arc::clone(&inner_arc));
+            let Ok(radio_tracks) = crate::resolve_direct_youtube_next_tracks(&current_track_id).await else {
+                return false;
+            };
+            if radio_tracks.is_empty() || !is_generation_current(&inner_arc, seq) {
+                return false;
+            }
+            let mut fresh_candidates = Vec::new();
+            if let Ok(mut guard) = inner_arc.lock() {
+                if guard.audio_generation == seq && !guard.user_paused {
+                    let recent_start = guard.tracks.len().saturating_sub(25);
+                    for rt in radio_tracks {
+                        if rt.track_id != current_track_id
+                            && !guard.tracks[recent_start..].iter().any(|existing| existing.track_id == rt.track_id)
+                        {
+                            fresh_candidates.push(rt.clone());
+                            guard.tracks.push(rt);
+                        }
+                    }
+                    trim_old_tracks_if_needed(&mut guard);
+                }
+            }
+            for candidate in fresh_candidates.iter().take(3) {
+                if !is_generation_current(&inner_arc, seq) {
+                    return false;
+                }
+                if try_load_and_play_track(app, &inner_arc, candidate, seq, 0.0, true).await {
+                    return true;
+                }
+            }
+            false
+        }
+        SkipPlan::None => false,
+    }
 }
 
 fn current_track_meta(guard: &BackgroundQueueInner) -> Option<BackgroundQueueTrack> {

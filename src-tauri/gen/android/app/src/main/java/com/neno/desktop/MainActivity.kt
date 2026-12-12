@@ -72,7 +72,7 @@ class MainActivity : TauriActivity() {
                 return
             }
             pumpBackgroundWebView()
-            backgroundKeepaliveHandler.postDelayed(this, 8000L)
+            backgroundKeepaliveHandler.postDelayed(this, 30000L)
         }
     }
 

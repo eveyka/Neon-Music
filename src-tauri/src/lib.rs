@@ -5514,27 +5514,87 @@ async fn fetch_direct_youtube_audio_candidate(
 }
 
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+const DIRECT_YOUTUBE_CLIENT_COOLDOWN: Duration = Duration::from_secs(5 * 60);
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+static DIRECT_YOUTUBE_CLIENT_FAILURES: std::sync::OnceLock<Mutex<HashMap<&'static str, Instant>>> =
+    std::sync::OnceLock::new();
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn is_direct_client_on_cooldown(client_key: &'static str) -> bool {
+    let map = DIRECT_YOUTUBE_CLIENT_FAILURES.get_or_init(|| Mutex::new(HashMap::new()));
+    let Ok(mut guard) = map.lock() else {
+        return false;
+    };
+    if let Some(failed_at) = guard.get(client_key) {
+        if failed_at.elapsed() < DIRECT_YOUTUBE_CLIENT_COOLDOWN {
+            return true;
+        }
+        guard.remove(client_key);
+    }
+    false
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn record_direct_client_outcome(client_key: &'static str, succeeded: bool) {
+    let map = DIRECT_YOUTUBE_CLIENT_FAILURES.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut guard) = map.lock() {
+        if succeeded {
+            guard.remove(client_key);
+        } else {
+            guard.insert(client_key, Instant::now());
+        }
+    }
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub(crate) async fn resolve_direct_youtube_audio_candidates(
     video_id: &str,
 ) -> Result<Vec<(String, String, Option<u64>)>, CommandError> {
     let client = shared_proxy_client()?;
+    let vr_cooled = is_direct_client_on_cooldown("ANDROID_VR");
+    let ios_cooled = is_direct_client_on_cooldown("iOS");
+    let android_cooled = is_direct_client_on_cooldown("ANDROID");
+    let tv_cooled = is_direct_client_on_cooldown("TV");
+    let all_cooled = vr_cooled && ios_cooled && android_cooled && tv_cooled;
+
+    let try_vr = all_cooled || !vr_cooled;
+    let try_ios = all_cooled || !ios_cooled;
     let (vr_cand, ios_cand) = futures_util::future::join(
-        fetch_direct_youtube_audio_candidate(
-            client,
-            video_id,
-            "YouTube ANDROID_VR",
-            YOUTUBE_PLAYER_API_URL,
-            create_android_vr_context(),
-            "28",
-        ),
-        fetch_direct_youtube_audio_candidate(
-            client,
-            video_id,
-            "YouTube iOS",
-            YOUTUBE_PLAYER_API_URL,
-            create_ios_context(),
-            "5",
-        ),
+        async {
+            if try_vr {
+                let res = fetch_direct_youtube_audio_candidate(
+                    client,
+                    video_id,
+                    "YouTube ANDROID_VR",
+                    YOUTUBE_PLAYER_API_URL,
+                    create_android_vr_context(),
+                    "28",
+                )
+                .await;
+                record_direct_client_outcome("ANDROID_VR", res.is_some());
+                res
+            } else {
+                None
+            }
+        },
+        async {
+            if try_ios {
+                let res = fetch_direct_youtube_audio_candidate(
+                    client,
+                    video_id,
+                    "YouTube iOS",
+                    YOUTUBE_PLAYER_API_URL,
+                    create_ios_context(),
+                    "5",
+                )
+                .await;
+                record_direct_client_outcome("iOS", res.is_some());
+                res
+            } else {
+                None
+            }
+        },
     )
     .await;
 
@@ -5547,23 +5607,43 @@ pub(crate) async fn resolve_direct_youtube_audio_candidates(
     }
 
     if results.is_empty() {
+        let try_android = all_cooled || !android_cooled;
+        let try_tv = all_cooled || !tv_cooled;
         let (android_cand, tv_cand) = futures_util::future::join(
-            fetch_direct_youtube_audio_candidate(
-                client,
-                video_id,
-                "YouTube ANDROID",
-                YOUTUBE_PLAYER_API_URL,
-                create_android_context(),
-                "3",
-            ),
-            fetch_direct_youtube_audio_candidate(
-                client,
-                video_id,
-                "YouTube TV",
-                YOUTUBE_PLAYER_API_URL,
-                create_tv_context(),
-                "7",
-            ),
+            async {
+                if try_android {
+                    let res = fetch_direct_youtube_audio_candidate(
+                        client,
+                        video_id,
+                        "YouTube ANDROID",
+                        YOUTUBE_PLAYER_API_URL,
+                        create_android_context(),
+                        "3",
+                    )
+                    .await;
+                    record_direct_client_outcome("ANDROID", res.is_some());
+                    res
+                } else {
+                    None
+                }
+            },
+            async {
+                if try_tv {
+                    let res = fetch_direct_youtube_audio_candidate(
+                        client,
+                        video_id,
+                        "YouTube TV",
+                        YOUTUBE_PLAYER_API_URL,
+                        create_tv_context(),
+                        "7",
+                    )
+                    .await;
+                    record_direct_client_outcome("TV", res.is_some());
+                    res
+                } else {
+                    None
+                }
+            },
         )
         .await;
         if let Some(c) = android_cand {
