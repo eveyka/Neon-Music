@@ -817,7 +817,12 @@ class MediaPlaybackService : Service() {
     private fun registerNoisyReceiver() {
         if (!isNoisyReceiverRegistered) {
             try {
-                registerReceiver(noisyReceiver, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+                val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    registerReceiver(noisyReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                } else {
+                    registerReceiver(noisyReceiver, filter)
+                }
                 isNoisyReceiverRegistered = true
             } catch (_: Exception) {}
         }

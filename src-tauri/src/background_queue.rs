@@ -20,6 +20,10 @@ pub(crate) struct BackgroundQueueTrack {
 
 const SOURCE_CACHE_TTL: Duration = Duration::from_secs(20 * 60);
 
+fn is_expiring_stream_source(source: &NativeAudioSource) -> bool {
+    matches!(source, NativeAudioSource::Stream { .. })
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct NativeQueueSyncPayload {
@@ -142,9 +146,11 @@ impl BackgroundQueueManager {
             }
 
             let mut existing_sources: HashMap<String, NativeAudioSource> = HashMap::new();
-            if !payload.clear_stale_sources {
-                for existing in &guard.tracks {
-                    if let Some(source) = &existing.source {
+            for existing in &guard.tracks {
+                if let Some(source) = &existing.source {
+                    if !is_expiring_stream_source(source) {
+                        existing_sources.insert(existing.track_id.clone(), source.clone());
+                    } else if !payload.clear_stale_sources {
                         let is_fresh = guard
                             .source_cached_at
                             .get(&existing.track_id)
@@ -159,8 +165,10 @@ impl BackgroundQueueManager {
                 .tracks
                 .into_iter()
                 .map(|mut track| {
-                    if track.source.is_some() {
-                        guard.source_cached_at.insert(track.track_id.clone(), now);
+                    if let Some(ref src) = track.source {
+                        if is_expiring_stream_source(src) {
+                            guard.source_cached_at.insert(track.track_id.clone(), now);
+                        }
                     } else if let Some(cached) = existing_sources.get(&track.track_id) {
                         track.source = Some(cached.clone());
                     }
@@ -432,12 +440,16 @@ async fn advance_after_ended(
             guard.source_cached_at.remove(ended_track_id);
             // Clear cached URL so premature reload never replays an expired or 403 stream URL.
             for item in &mut guard.tracks {
-                if item.track_id == ended_track_id {
+                if item.track_id == ended_track_id
+                    && item.source.as_ref().is_some_and(is_expiring_stream_source)
+                {
                     item.source = None;
                 }
             }
             if let Some(ref mut meta) = fallback_meta {
-                meta.source = None;
+                if meta.source.as_ref().is_some_and(is_expiring_stream_source) {
+                    meta.source = None;
+                }
             }
         } else {
             guard.premature_retried_track_id = None;
@@ -604,7 +616,9 @@ pub(crate) async fn handle_native_media_command(app: &AppHandle, command: &str) 
             guard.audio_generation = guard.audio_generation.saturating_add(1);
             (
                 current_track_meta(&guard).map(|mut m| {
-                    m.source = None;
+                    if m.source.as_ref().is_some_and(is_expiring_stream_source) {
+                        m.source = None;
+                    }
                     m
                 }),
                 guard.audio_generation,
@@ -695,7 +709,16 @@ pub(crate) async fn handle_native_media_command(app: &AppHandle, command: &str) 
                 }
                 let resume = guard.last_known_playing && !guard.user_paused;
                 guard.advance_in_flight = resume;
-                (current_track_meta(&guard).map(|mut m| { m.source = None; m }), guard.audio_generation, resume)
+                (
+                    current_track_meta(&guard).map(|mut m| {
+                        if m.source.as_ref().is_some_and(is_expiring_stream_source) {
+                            m.source = None;
+                        }
+                        m
+                    }),
+                    guard.audio_generation,
+                    resume,
+                )
             };
             let pos = audio::request(&native_audio, audio::Command::QueryPosition).unwrap_or(0.0);
             let _ = audio::request(&native_audio, |reply| audio::Command::SetOutputDevice {
@@ -875,7 +898,8 @@ async fn resolve_and_load_native_track(
     }
 
     if let Some(source) = track.source.clone() {
-        if is_source_fresh(inner, &track.track_id) {
+        let is_stream = is_expiring_stream_source(&source);
+        if !is_stream || is_source_fresh(inner, &track.track_id) {
             if let Ok(dur) = native_audio_load_internal(
                 app,
                 native_audio,
@@ -889,7 +913,9 @@ async fn resolve_and_load_native_track(
                 return Some(dur);
             }
         }
-        clear_resolved_source(inner, &track.track_id);
+        if is_stream {
+            clear_resolved_source(inner, &track.track_id);
+        }
     }
 
     if !is_generation_current(inner, expected_seq) || is_local_track_id(&track.track_id) {

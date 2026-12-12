@@ -3046,14 +3046,20 @@ export class PlayerController {
     const start = Math.max(0, curIdx - 5);
     const end = Math.min(all.length, curIdx + 60);
     const slice = all.slice(start, end);
-    const tracks: BackgroundQueueTrackInput[] = slice.map((t) => ({
-      trackId: t.id,
-      title: t.title ?? "Unknown Track",
-      artist: t.artist ?? "Unknown Artist",
-      artworkUrl: t.artworkUrl ?? null,
-      durationSec: t.durationSec ?? 0,
-      source: clearStaleSources ? null : this.buildQueueTrackSource(t),
-    }));
+    const tracks: BackgroundQueueTrackInput[] = slice.map((t) => {
+      const builtSource = this.buildQueueTrackSource(t);
+      return {
+        trackId: t.id,
+        title: t.title ?? "Unknown Track",
+        artist: t.artist ?? "Unknown Artist",
+        artworkUrl: t.artworkUrl ?? null,
+        durationSec: t.durationSec ?? 0,
+        source:
+          clearStaleSources && builtSource?.kind === "stream"
+            ? null
+            : builtSource,
+      };
+    });
     void syncBackgroundQueue({
       currentTrackId: this.state.currentTrack?.id ?? null,
       tracks,

@@ -823,6 +823,7 @@ struct Engine {
     pending_standby: Option<PendingStandby>,
     last_pos_ms: u64,
     stalled_ticks: u16,
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     last_stall_recovery_at: Option<Instant>,
 }
 
@@ -1329,7 +1330,7 @@ impl Engine {
         if pos_ms != self.last_pos_ms {
             self.last_pos_ms = pos_ms;
             self.stalled_ticks = 0;
-        } else if self.fade.is_none() && pos_ms > 0 && self.decks[index].is_healthy() && !self.decks[index].sink.empty() {
+        } else if self.fade.is_none() && self.decks[index].is_healthy() && !self.decks[index].sink.empty() {
             self.stalled_ticks = self.stalled_ticks.saturating_add(1);
             #[cfg(target_os = "android")]
             if self.stalled_ticks >= 24 {
