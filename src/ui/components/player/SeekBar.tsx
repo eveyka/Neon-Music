@@ -133,30 +133,40 @@ export function SeekBar({ layout = "horizontal", className }: SeekBarProps = {})
    * directly, so they remain frame-accurate.
    */
   useEffect(() => {
-    const tick = () => {
-      if (!uiState.isSeeking) {
-        const engineTime = playerController.getCurrentTime();
-        const pendingSeek = pendingSeekRef.current;
-        if (
-          pendingSeek
-          && performance.now() - pendingSeek.startedAt < 750
-          && Math.abs(engineTime - pendingSeek.target) > 0.75
-        ) {
-          setDisplayedTime(pendingSeek.target);
-        } else {
-          pendingSeekRef.current = null;
-          if (Math.abs(engineTime - displayedTimeRef.current) >= TIME_COMMIT_THRESHOLD_S) {
-            setDisplayedTime(engineTime);
-          }
-        }
+    const syncNow = () => {
+      if (uiState.isSeeking) return;
+      const engineDuration = playerController.getDuration();
+      const safeDuration = Number.isFinite(engineDuration) && engineDuration > 0 ? engineDuration : 0;
+      if (safeDuration !== durationRef.current) {
+        durationRef.current = safeDuration;
+        setDuration(safeDuration);
+      }
 
-        // Duration changes once per track, not once per frame.
-        const engineDuration = playerController.getDuration();
-        if (engineDuration !== durationRef.current) {
-          durationRef.current = engineDuration;
-          setDuration(engineDuration);
+      const rawEngineTime = playerController.getCurrentTime();
+      const engineTime = safeDuration > 0
+        ? Math.min(safeDuration, Math.max(0, Number.isFinite(rawEngineTime) ? rawEngineTime : 0))
+        : Math.max(0, Number.isFinite(rawEngineTime) ? rawEngineTime : 0);
+
+      const pendingSeek = pendingSeekRef.current;
+      if (
+        pendingSeek
+        && performance.now() - pendingSeek.startedAt < 750
+        && Math.abs(engineTime - pendingSeek.target) > 0.75
+      ) {
+        setDisplayedTime(pendingSeek.target);
+      } else {
+        pendingSeekRef.current = null;
+        if (
+          Math.abs(engineTime - displayedTimeRef.current) >= TIME_COMMIT_THRESHOLD_S ||
+          (engineTime === 0 && displayedTimeRef.current !== 0)
+        ) {
+          setDisplayedTime(engineTime);
         }
       }
+    };
+
+    const tick = () => {
+      syncNow();
     };
 
     /*
@@ -184,7 +194,7 @@ export function SeekBar({ layout = "horizontal", className }: SeekBarProps = {})
     return () => {
       window.clearInterval(intervalId);
     };
-  }, [uiState.isSeeking, state.status]);
+  }, [uiState.isSeeking, state.status, state.currentTrack?.id]);
 
   const handleSeekStart = (event: React.PointerEvent<HTMLInputElement>) => {
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -258,6 +268,8 @@ export function SeekBar({ layout = "horizontal", className }: SeekBarProps = {})
   };
 
   const isDisabled = !state.currentTrack || state.status === "loading";
+  const clampedTime = duration > 0 ? Math.min(duration, Math.max(0, currentTime)) : 0;
+  const progressPercent = duration > 0 ? Math.min(100, Math.max(0, (clampedTime / duration) * 100)) : 0;
 
   if (layout === "stacked") {
     return (
@@ -265,9 +277,9 @@ export function SeekBar({ layout = "horizontal", className }: SeekBarProps = {})
         <input
           type="range"
           min="0"
-          max={duration || 100}
+          max={duration > 0 ? duration : 100}
           step="any"
-          value={currentTime}
+          value={clampedTime}
           onChange={handleSeekChange}
           onKeyUp={commitKeyboardSeek}
           onPointerDown={handleSeekStart}
@@ -277,12 +289,12 @@ export function SeekBar({ layout = "horizontal", className }: SeekBarProps = {})
           disabled={isDisabled}
           className={SEEK_SLIDER_STACKED}
           style={{
-            "--slider-progress": `${duration > 0 ? (currentTime / duration) * 100 : 0}%`,
+            "--slider-progress": `${progressPercent}%`,
           } as React.CSSProperties}
           aria-label="Seek"
         />
         <div className="flex w-full items-center justify-between text-xs tabular-nums text-white/60 px-0.5 select-none">
-          <span>{formatTime(currentTime)}</span>
+          <span>{formatTime(clampedTime)}</span>
           <span>{formatTime(duration)}</span>
         </div>
       </div>
@@ -291,15 +303,15 @@ export function SeekBar({ layout = "horizontal", className }: SeekBarProps = {})
 
   return (
     <div className={cn("group/seek flex w-full items-center gap-2.5", className)}>
-      <span className="w-10 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
-        {formatTime(currentTime)}
+      <span className="min-w-10 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
+        {formatTime(clampedTime)}
       </span>
       <input
         type="range"
         min="0"
-        max={duration || 100}
+        max={duration > 0 ? duration : 100}
         step="any"
-        value={currentTime}
+        value={clampedTime}
         onChange={handleSeekChange}
         onKeyUp={commitKeyboardSeek}
         onPointerDown={handleSeekStart}
@@ -309,11 +321,11 @@ export function SeekBar({ layout = "horizontal", className }: SeekBarProps = {})
         disabled={isDisabled}
         className={SEEK_SLIDER}
         style={{
-          "--slider-progress": `${duration > 0 ? (currentTime / duration) * 100 : 0}%`,
+          "--slider-progress": `${progressPercent}%`,
         } as React.CSSProperties}
         aria-label="Seek"
       />
-      <span className="w-10 shrink-0 text-xs tabular-nums text-muted-foreground">
+      <span className="min-w-10 shrink-0 text-xs tabular-nums text-muted-foreground">
         {formatTime(duration)}
       </span>
     </div>

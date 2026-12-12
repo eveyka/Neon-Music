@@ -114,19 +114,11 @@ function normalizeError(error: unknown): Record<string, unknown> | unknown {
   return error;
 }
 
-function writeInternalLog(level: LogLevel, context: string, extra?: Record<string, unknown>) {
-  if (level === "debug" && !import.meta.env?.DEV) {
-    return;
-  }
-
-  sequence += 1;
-  const payload = {
-    timestamp: new Date().toISOString(),
-    sessionId,
-    sequence,
-    context,
-    ...extra,
-  };
+function flushInternalLog(
+  level: LogLevel,
+  context: string,
+  payload: Record<string, unknown>,
+) {
   const safePayload = sanitizeForLog(payload);
   const payloadText = safeStringify(safePayload);
   if (level !== "debug") {
@@ -155,6 +147,31 @@ function writeInternalLog(level: LogLevel, context: string, extra?: Record<strin
   }
 
   console.error(`[internal][error] ${context}`, payloadText, safePayload);
+}
+
+function writeInternalLog(level: LogLevel, context: string, extra?: Record<string, unknown>) {
+  if (level === "debug" && !import.meta.env?.DEV) {
+    return;
+  }
+
+  sequence += 1;
+  const payload: Record<string, unknown> = {
+    timestamp: new Date().toISOString(),
+    sessionId,
+    sequence,
+    context,
+    ...extra,
+  };
+
+  // Defer non-critical info/debug serialization and IPC off synchronous UI interaction handlers.
+  if ((level === "info" || level === "debug") && typeof globalThis.setTimeout === "function") {
+    globalThis.setTimeout(() => {
+      flushInternalLog(level, context, payload);
+    }, 0);
+    return;
+  }
+
+  flushInternalLog(level, context, payload);
 }
 
 export function logInternalDebug(context: string, extra?: Record<string, unknown>) {

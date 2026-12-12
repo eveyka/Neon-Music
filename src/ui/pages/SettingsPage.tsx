@@ -1597,7 +1597,7 @@ export function SettingsPage({
                     ) : null}
                     <ExternalLinkButton
                       label={updateResult.canInstall ? "View release notes" : isAndroid ? "Download APK" : "Download"}
-                      url={updateResult.releaseUrl}
+                      url={updateResult.canInstall ? updateResult.releaseUrl : (updateResult.apkDownloadUrl ?? updateResult.releaseUrl)}
                       className="px-3.5 py-1.5 text-xs"
                     />
                   </div>

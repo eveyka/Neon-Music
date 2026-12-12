@@ -51,40 +51,13 @@ export function PickCardInner({
 }: PickCardProps) {
   const tapRef = useRef<{ x: number; y: number } | null>(null);
   const lastSelectTimeRef = useRef(0);
+  const onSelectRef = useRef(onSelect);
+  onSelectRef.current = onSelect;
+  const tapCleanupRef = useRef<(() => void) | null>(null);
 
-  /*
-   * The carousel captures the pointer on its stage and preventDefault()s every pointerdown,
-   * so a normal `click` on a card never fires inside CylinderCarousel — it is retargeted to the stage.
-   * Tap detection therefore happens here for the carousel, while standard `onClick` handles
-   * normal mobile touch and standard grid/list taps.
-   */
-  useEffect(() => {
-    if (disabled) return;
-
-    const handleUp = (event: PointerEvent) => {
-      const start = tapRef.current;
-      tapRef.current = null;
-      if (!start || event.button !== 0) return;
-
-      const travelled = Math.hypot(event.clientX - start.x, event.clientY - start.y);
-      if (travelled <= TAP_SLOP_PX) {
-        const now = Date.now();
-        if (now - lastSelectTimeRef.current < 600) return;
-        lastSelectTimeRef.current = now;
-        onSelect?.();
-      }
-    };
-    const handleCancel = () => {
-      tapRef.current = null;
-    };
-
-    window.addEventListener("pointerup", handleUp);
-    window.addEventListener("pointercancel", handleCancel);
-    return () => {
-      window.removeEventListener("pointerup", handleUp);
-      window.removeEventListener("pointercancel", handleCancel);
-    };
-  }, [disabled, onSelect]);
+  useEffect(() => () => {
+    tapCleanupRef.current?.();
+  }, []);
 
   const handleClick = () => {
     if (disabled) return;
@@ -115,7 +88,38 @@ export function PickCardInner({
         // Primary button only. `pointerdown` fires for right-click as well, so without this
         // the window `pointerup` below read the context-menu press as a tap and played it.
         if (disabled || event.button !== 0) return;
+        tapCleanupRef.current?.();
         tapRef.current = { x: event.clientX, y: event.clientY };
+
+        const cleanup = () => {
+          window.removeEventListener("pointerup", handleUp);
+          window.removeEventListener("pointercancel", handleCancel);
+          if (tapCleanupRef.current === cleanup) {
+            tapCleanupRef.current = null;
+          }
+        };
+        const handleUp = (upEvent: PointerEvent) => {
+          const start = tapRef.current;
+          tapRef.current = null;
+          cleanup();
+          if (!start || upEvent.button !== 0) return;
+
+          const travelled = Math.hypot(upEvent.clientX - start.x, upEvent.clientY - start.y);
+          if (travelled <= TAP_SLOP_PX) {
+            const now = Date.now();
+            if (now - lastSelectTimeRef.current < 600) return;
+            lastSelectTimeRef.current = now;
+            onSelectRef.current?.();
+          }
+        };
+        const handleCancel = () => {
+          tapRef.current = null;
+          cleanup();
+        };
+
+        tapCleanupRef.current = cleanup;
+        window.addEventListener("pointerup", handleUp);
+        window.addEventListener("pointercancel", handleCancel);
       }}
       onClick={handleClick}
       onKeyDown={(event) => {

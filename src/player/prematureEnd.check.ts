@@ -58,4 +58,16 @@ check(!premature(167.901, -3), "a negative position is not evidence of failure")
 // A position past the end reports a negative remaining, which must read as finished.
 check(!premature(167.901, 180), "a position past the end is a finish");
 
+// An explicit stream failure is always premature, even when duration is unknown (0).
+check(
+  isPrematureEnd({
+    durationSec: 0,
+    positionSec: 8,
+    crossfadeSec: 0,
+    toleranceSec: TOLERANCE,
+    streamFailed: true,
+  }),
+  "an explicit stream failure must recover even when duration is unknown",
+);
+
 console.log("prematureEnd: ok");

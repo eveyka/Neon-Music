@@ -38,9 +38,7 @@ const SpeedDialPage = lazy(() =>
   import("./pages/SpeedDialPage").then((m) => ({ default: m.SpeedDialPage })),
 );
 const LyricsView = lazy(() => import("./pages/LyricsView").then((m) => ({ default: m.LyricsView })));
-const SearchOverlay = lazy(() =>
-  import("./components/SearchOverlay").then((m) => ({ default: m.SearchOverlay })),
-);
+import { SearchOverlay } from "./components/SearchOverlay";
 const MobileNowPlayingModal = lazy(() =>
   import("./components/mobile/MobileNowPlayingModal").then((m) => ({
     default: m.MobileNowPlayingModal,
@@ -66,7 +64,7 @@ import { MobilePlayerBar } from "./components/mobile/MobilePlayerBar";
 /** Wide enough for a 44px cover plus breathing room, matching the sidebar rail's feel. */
 const COLLAPSED_QUEUE_WIDTH = 62;
 import { Layout } from "./components/Layout";
-import type { Tab, TabViewState } from "./types/tab";
+import type { Tab, TabView, TabViewState } from "./types/tab";
 import {
   dataSource,
   libraryController,
@@ -81,7 +79,7 @@ import { clearAppSession, loadAppSession, saveAppSession } from "../player/appSe
 import { useMediaSession } from "../player/useMediaSession";
 import { useAndroidMediaBridge } from "../player/androidMediaBridge";
 import { useAudioKeepalive } from "../player/audioKeepalive";
-import { playerUIStore, usePlayerUISelector } from "./stores/playerUIStore";
+import { playerUIStore, useIsSearchOpen, usePlayerUISelector } from "./stores/playerUIStore";
 import { AppLoadingScreen } from "./components/AppLoadingScreen";
 import { AuthOverlay } from "./components/AuthOverlay";
 import { CloseIcon } from "./icons";
@@ -302,6 +300,82 @@ async function hasStoredYoutubeSession(): Promise<boolean> {
   return cookie[0].status === "fulfilled" && cookie[0].value !== null;
 }
 
+function MobileBottomNavHost({
+  tabView,
+  onNavigateHome,
+  onOpenSearch,
+  onNavigateLibrary,
+  onOpenSettings,
+}: {
+  tabView: TabView;
+  onNavigateHome: () => void;
+  onOpenSearch: () => void;
+  onNavigateLibrary: () => void;
+  onOpenSettings: () => void;
+}) {
+  const isSearchOpen = useIsSearchOpen();
+  return (
+    <MobileBottomNav
+      activeView={isSearchOpen && tabView !== "settings" ? "search" : tabView}
+      onNavigateHome={onNavigateHome}
+      onOpenSearch={onOpenSearch}
+      onNavigateLibrary={onNavigateLibrary}
+      onOpenSettings={onOpenSettings}
+    />
+  );
+}
+
+function SearchOverlayHost({
+  hiddenOnSettings,
+  activeTabId,
+  albums,
+  playlists,
+  onClose,
+  onDismiss,
+  onSubmit,
+  onPlayTrack,
+  onOpenAlbum,
+  onOpenArtist,
+  onOpenPlaylist,
+  onQueryChange,
+  onOpenBrowse,
+}: {
+  hiddenOnSettings: boolean;
+  activeTabId: string;
+  albums: Album[];
+  playlists: Playlist[];
+  onClose: () => void;
+  onDismiss: () => void;
+  onSubmit: (query: string, openInNewTab: boolean) => void;
+  onPlayTrack: (track: Track) => void;
+  onOpenAlbum: (album: Album) => void;
+  onOpenArtist: (artist: Artist) => void;
+  onOpenPlaylist: (playlist: Playlist) => void;
+  onQueryChange: (query: string) => void;
+  onOpenBrowse: (tab: string) => void;
+}) {
+  const isSearchOpen = useIsSearchOpen();
+  if (!isSearchOpen || hiddenOnSettings) return null;
+  return (
+    <SearchOverlay
+      isOpen
+      activeTabId={activeTabId}
+      searchController={searchController}
+      albums={albums}
+      playlists={playlists}
+      onClose={onClose}
+      onDismiss={onDismiss}
+      onSubmit={onSubmit}
+      onPlayTrack={onPlayTrack}
+      onOpenAlbum={onOpenAlbum}
+      onOpenArtist={onOpenArtist}
+      onOpenPlaylist={onOpenPlaylist}
+      onQueryChange={onQueryChange}
+      onOpenBrowse={onOpenBrowse}
+    />
+  );
+}
+
 export default function App() {
   useDisableContextMenu();
   const libraryState = useLibraryState();
@@ -420,7 +494,12 @@ export default function App() {
   const [nextTabId, setNextTabId] = useState(
     () => restoredSession?.nextTabId ?? 2,
   );
-  const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const openSearch = useCallback(() => {
+    playerUIStore.setSearchOpen(true);
+  }, []);
+  const closeSearch = useCallback(() => {
+    playerUIStore.setSearchOpen(false);
+  }, []);
   /*
    * The sidebar is a fixed icon rail. 72px sits below the Sidebar's own text-hide threshold,
    * so every row renders as artwork only and explains itself through a tooltip on hover.
@@ -778,8 +857,8 @@ export default function App() {
       playerUIStore.setLyricsOpen(false);
       return true;
     }
-    if (isSearchOpen) {
-      setIsSearchOpen(false);
+    if (playerUIStore.getState().isSearchOpen) {
+      playerUIStore.setSearchOpen(false);
       return true;
     }
     if (isQueuePanelOpen) {
@@ -982,9 +1061,10 @@ export default function App() {
         const hiddenDurationMs = hiddenAtMs > 0 ? now - hiddenAtMs : 0;
         hiddenAtMs = 0;
         sleepRecoveryLastTickRef.current = now;
-        // Only rebuild Innertube clients after a long sleep/idle (10+ min);
+        // Only rebuild Innertube clients and clear stale stream URLs after idle (5+ min);
         // rebuilding them on quick background/reopen causes a ~1s CPU/audio hitch.
-        if (hiddenDurationMs >= 10 * 60 * 1000) {
+        if (hiddenDurationMs >= 5 * 60 * 1000) {
+          playerController.invalidateAllStreamCaches();
           (dataSource as { resetStaleClients?: () => void }).resetStaleClients?.();
           (dataSource as { warmPlayback?: () => void }).warmPlayback?.();
         }
@@ -1005,9 +1085,10 @@ export default function App() {
         return;
       }
 
-      // Refresh stale HTTP/YouTube clients on sleep wake without tearing down active
-      // playback or resetting user tabs via window.location.reload().
+      // Refresh stale HTTP/YouTube clients and stream URLs on sleep wake without tearing down
+      // active playback or resetting user tabs via window.location.reload().
       sleepRecoveryReloadingRef.current = true;
+      playerController.invalidateAllStreamCaches();
       (dataSource as { resetStaleClients?: () => void }).resetStaleClients?.();
       (dataSource as { warmPlayback?: () => void }).warmPlayback?.();
       window.setTimeout(() => {
@@ -1024,7 +1105,7 @@ export default function App() {
   const handleDeleteAllAppData = useCallback(async () => {
     sessionPersistenceDisabledRef.current = true;
     playerUIStore.setLyricsOpen(false);
-    setIsSearchOpen(false);
+    playerUIStore.setSearchOpen(false);
     setAvailableUpdate(null);
     setOnboardingComplete(null);
     setOnboardingStep(null);
@@ -1083,7 +1164,7 @@ export default function App() {
     }
   }, [playerState.currentTrack, playerUIState.isLyricsOpen]);
 
-  const handleNavigateAlbum = (album: Album) => {
+  const handleNavigateAlbum = useCallback((album: Album) => {
     playerUIStore.setLyricsOpen(false);
     playerUIStore.setMobileNowPlayingOpen(false);
     navigateTab(activeTabId, {
@@ -1091,9 +1172,9 @@ export default function App() {
       view: "album",
       album,
     });
-  };
+  }, [activeTabId, activeTab?.title, navigateTab]);
 
-  const handleNavigateSpeedDial = (items?: SpeedDialItem[]) => {
+  const handleNavigateSpeedDial = useCallback((items?: SpeedDialItem[]) => {
     playerUIStore.setLyricsOpen(false);
     playerUIStore.setMobileNowPlayingOpen(false);
     navigateTab(activeTabId, {
@@ -1101,7 +1182,7 @@ export default function App() {
       view: "speed-dial",
       speedDialItems: items,
     });
-  };
+  }, [activeTabId, navigateTab]);
 
   /**
    * Opens the album a track belongs to.
@@ -1205,7 +1286,7 @@ export default function App() {
     await libraryController.recoverConnection();
   }, []);
 
-  const handleNavigatePlaylist = (playlist: Playlist) => {
+  const handleNavigatePlaylist = useCallback((playlist: Playlist) => {
     playerUIStore.setLyricsOpen(false);
     playerUIStore.setMobileNowPlayingOpen(false);
     navigateTab(activeTabId, {
@@ -1213,9 +1294,9 @@ export default function App() {
       view: "playlist",
       playlist,
     });
-  };
+  }, [activeTabId, activeTab?.title, navigateTab]);
 
-  const handleNavigateRelated = (track: Track) => {
+  const handleNavigateRelated = useCallback((track: Track) => {
     playerUIStore.setLyricsOpen(false);
     playerUIStore.setMobileNowPlayingOpen(false);
     navigateTab(activeTabId, {
@@ -1223,7 +1304,7 @@ export default function App() {
       view: "related",
       relatedTrack: track,
     });
-  };
+  }, [activeTabId, navigateTab]);
 
   const createTab = () => {
     playerUIStore.setLyricsOpen(false);
@@ -1240,13 +1321,13 @@ export default function App() {
       setOnboardingSecondTabId(newId);
       setOnboardingSearchQuery("");
       setOnboardingStep("type-second");
-      setIsSearchOpen(true);
+      playerUIStore.setSearchOpen(true);
     }
   };
 
   const handleCreateTab = () => createTab();
 
-  const handleSignIn = async () => {
+  const handleSignIn = useCallback(async () => {
     await libraryController.signIn();
     if (libraryController.getState().status !== "ready") return;
 
@@ -1260,7 +1341,7 @@ export default function App() {
     ]);
     setActiveTabId(newId);
     setNextTabId((currentId) => currentId + 1);
-  };
+  }, [nextTabId]);
 
   /**
    * Opens a pasted YouTube link instead of searching for its text.
@@ -1398,7 +1479,7 @@ export default function App() {
   const isUtilityTabView = (view: string | undefined): boolean =>
     view === "settings" || view === "library" || view === "history" || view === "browse";
 
-  const handleOpenSettings = () => {
+  const handleOpenSettings = useCallback(() => {
     playerUIStore.setLyricsOpen(false);
     const settingsTab = tabs.find((tab) => tab.view === "settings");
     if (settingsTab) {
@@ -1413,7 +1494,7 @@ export default function App() {
     ]);
     setActiveTabId(newId);
     setNextTabId((currentId) => currentId + 1);
-  };
+  }, [tabs, nextTabId]);
 
   /* Reuses an open History tab the way Settings does — it is a single destination, not
      something you want three copies of. */
@@ -1567,7 +1648,9 @@ export default function App() {
   const handlePlaySearchTrack = async (track: Track) => {
     const stepAtStart = onboardingStep;
     const tabAtStart = activeTabId;
-    const started = await playerController.playTrackById(track.id);
+    const started = await playerController.playTrackById(track.id, undefined, true, false, undefined, {
+      initialTrack: track,
+    });
     if (!started) return;
 
     if (
@@ -1575,21 +1658,23 @@ export default function App() {
       && tabAtStart === onboardingFirstTabId
     ) {
       setOnboardingStep("new-tab");
-      setIsSearchOpen(false);
+      playerUIStore.setSearchOpen(false);
     }
     if (
       (stepAtStart === "type-second" || stepAtStart === "play-second")
       && tabAtStart === onboardingSecondTabId
     ) {
       setOnboardingStep("switch-back");
-      setIsSearchOpen(false);
+      playerUIStore.setSearchOpen(false);
     }
   };
 
   const handlePlaySearchResult = async (track: Track) => {
     const stepAtStart = onboardingStep;
     const tabAtStart = activeTabId;
-    const started = await playerController.playTrackById(track.id);
+    const started = await playerController.playTrackById(track.id, undefined, true, false, undefined, {
+      initialTrack: track,
+    });
     if (!started) return;
 
     if (stepAtStart === "play-first" && tabAtStart === onboardingFirstTabId) {
@@ -1600,8 +1685,8 @@ export default function App() {
     }
   };
 
-  const dismissSearch = () => {
-    setIsSearchOpen(false);
+  const dismissSearch = useCallback(() => {
+    playerUIStore.setSearchOpen(false);
     if (
       onboardingStep === "type-first"
       || onboardingStep === "play-first"
@@ -1611,7 +1696,7 @@ export default function App() {
       setOnboardingSearchQuery("");
       setOnboardingStep("open-search");
     }
-  };
+  }, [onboardingStep]);
 
   const restartOnboarding = () => {
     const firstMusicTab = tabs.find((tab) => tab.view !== "settings");
@@ -1628,15 +1713,19 @@ export default function App() {
   };
 
   useEffect(() => {
-    if (onboardingStep === "open-search" && isSearchOpen) {
+    if (onboardingStep !== "open-search") return;
+    const checkAndAdvance = () => {
+      if (!playerUIStore.getState().isSearchOpen) return;
       setOnboardingSearchQuery("");
       setOnboardingStep(
         onboardingSecondTabId && activeTabId === onboardingSecondTabId
           ? "type-second"
           : "type-first"
       );
-    }
-  }, [activeTabId, isSearchOpen, onboardingSecondTabId, onboardingStep]);
+    };
+    checkAndAdvance();
+    return playerUIStore.subscribe(checkAndAdvance);
+  }, [activeTabId, onboardingSecondTabId, onboardingStep]);
 
   useEffect(() => {
     if (!showOnboardingComplete) return;
@@ -1750,9 +1839,9 @@ export default function App() {
       if (isTextEntry(event.target)) return;
 
       if (event.button === MOUSE_BACK_BUTTON) {
-        if (isSearchOpen && activeTab?.view !== "settings") {
+        if (playerUIStore.getState().isSearchOpen && activeTab?.view !== "settings") {
           event.preventDefault();
-          setIsSearchOpen(false);
+          playerUIStore.setSearchOpen(false);
           return;
         }
         if (canNavigateBack) {
@@ -1789,7 +1878,6 @@ export default function App() {
     canNavigateForward,
     handleNavigateBack,
     handleNavigateForward,
-    isSearchOpen,
   ]);
 
   useEffect(() => {
@@ -1831,8 +1919,8 @@ export default function App() {
         && activeTab?.view !== "settings"
       ) {
         event.preventDefault();
-        if (isSearchOpen) dismissSearch();
-        else setIsSearchOpen(true);
+        if (playerUIStore.getState().isSearchOpen) dismissSearch();
+        else playerUIStore.setSearchOpen(true);
         return;
       }
 
@@ -1849,9 +1937,9 @@ export default function App() {
       }
 
       if (eventMatchesShortcut(event, keyboardShortcuts.navigateBack)) {
-        if (isSearchOpen && activeTab?.view !== "settings") {
+        if (playerUIStore.getState().isSearchOpen && activeTab?.view !== "settings") {
           event.preventDefault();
-          setIsSearchOpen(false);
+          playerUIStore.setSearchOpen(false);
           return;
         }
         if (canNavigateBack) {
@@ -1923,7 +2011,7 @@ export default function App() {
     canNavigateForward,
     handleNavigateBack,
     handleNavigateForward,
-    isSearchOpen,
+    dismissSearch,
     keyboardShortcuts,
     nextTabId,
     onboardingStep,
@@ -2252,7 +2340,7 @@ export default function App() {
           onNavigateAlbum={handleNavigateAlbum}
           onNavigatePlaylist={handleNavigatePlaylist}
           showSearchBar={activeTab?.view !== "settings" && !playerUIState.isLyricsOpen}
-          onOpenSearch={() => setIsSearchOpen(true)}
+          onOpenSearch={openSearch}
           canGoBack={canNavigateBack}
           canGoForward={canNavigateForward}
           onNavigateBack={handleNavigateBack}
@@ -2326,7 +2414,7 @@ export default function App() {
                 searchController={searchController}
                 onSignIn={handleSignIn}
                 destinations={homeDestinations}
-                onOpenSearch={() => setIsSearchOpen(true)}
+                onOpenSearch={openSearch}
                 onOpenSettings={handleOpenSettings}
                 onOpenSpeedDial={handleNavigateSpeedDial}
                 onOpenAlbum={handleNavigateAlbum}
@@ -2393,7 +2481,7 @@ export default function App() {
                 onOpenArtist={(artist) => handleNavigateArtist(artist)}
                 onOpenAlbum={handleNavigateAlbum}
                 onOpenPlaylist={handleNavigatePlaylist}
-                onEditSearch={() => setIsSearchOpen(true)}
+                onEditSearch={openSearch}
               />
             )}
             {activeTab?.view === "library" && (
@@ -2471,24 +2559,24 @@ export default function App() {
                 <MobilePlayerBar onOpenNowPlaying={() => playerUIStore.setMobileNowPlayingOpen(true)} />
               </div>
               <div className="pointer-events-auto w-full">
-                <MobileBottomNav
-                  activeView={isSearchOpen && activeTab?.view !== "settings" ? "search" : (activeTab?.view ?? "home")}
+                <MobileBottomNavHost
+                  tabView={activeTab?.view ?? "home"}
                   onNavigateHome={() => {
-                    setIsSearchOpen(false);
+                    closeSearch();
                     handleNavigateHome();
                   }}
                   onOpenSearch={() => {
                     if (activeTab?.view === "settings") {
                       handleNavigateHome();
                     }
-                    setIsSearchOpen(true);
+                    openSearch();
                   }}
                   onNavigateLibrary={() => {
-                    setIsSearchOpen(false);
+                    closeSearch();
                     handleOpenLibrary();
                   }}
                   onOpenSettings={() => {
-                    setIsSearchOpen(false);
+                    closeSearch();
                     handleOpenSettings();
                   }}
                 />
@@ -2522,26 +2610,21 @@ export default function App() {
         )}
       </div>
       <FloatingTrackLoader />
-      {isSearchOpen && activeTab?.view !== "settings" && (
-        <Suspense fallback={null}>
-          <SearchOverlay
-            isOpen
-            activeTabId={activeTabId}
-            searchController={searchController}
-            albums={libraryState.library?.albums ?? []}
-            playlists={libraryState.library?.playlists ?? []}
-            onClose={() => setIsSearchOpen(false)}
-            onDismiss={dismissSearch}
-            onSubmit={handleSearch}
-            onPlayTrack={(track) => void handlePlaySearchTrack(track)}
-            onOpenAlbum={handleNavigateAlbum}
-            onOpenArtist={(artist) => handleNavigateArtist(artist)}
-            onOpenPlaylist={handleNavigatePlaylist}
-            onQueryChange={setOnboardingSearchQuery}
-            onOpenBrowse={handleOpenBrowse}
-          />
-        </Suspense>
-      )}
+      <SearchOverlayHost
+        hiddenOnSettings={activeTab?.view === "settings"}
+        activeTabId={activeTabId}
+        albums={libraryState.library?.albums ?? []}
+        playlists={libraryState.library?.playlists ?? []}
+        onClose={closeSearch}
+        onDismiss={dismissSearch}
+        onSubmit={handleSearch}
+        onPlayTrack={(track) => void handlePlaySearchTrack(track)}
+        onOpenAlbum={handleNavigateAlbum}
+        onOpenArtist={(artist) => handleNavigateArtist(artist)}
+        onOpenPlaylist={handleNavigatePlaylist}
+        onQueryChange={setOnboardingSearchQuery}
+        onOpenBrowse={handleOpenBrowse}
+      />
       {loadingScreenState !== "hidden" && (
         <AppLoadingScreen isLeaving={loadingScreenState === "leaving"} />
       )}

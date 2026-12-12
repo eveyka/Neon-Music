@@ -23,12 +23,10 @@ import { getAppSetting, setAppSetting } from "./appSettings";
  */
 const SEEN_VERSION_KEY = "release-note-seen-version";
 
-export const RELEASE_NOTE_BODY = `**Welcome to Neon Music** — the ultimate lightweight, high-performance music streaming experience.
-**Beautiful Modern UI** — redesigned floating island cards, smooth transitions, and intuitive hierarchy.
-**Clean Library & Playlists** — uncluttered tabs for Downloads, Liked Songs, and Playlists.
-**Official Production Release** — signed with official release certificate for full stability and security.
-
-Enjoy your music with Neon!`;
+export const RELEASE_NOTE_BODY = `**Neon Music v1.2.25** — Android playback reliability & instant responsiveness update:
+**Reliable Idle & Reopen Playback** — fixed premature stream-drop auto-skipping by detecting failed native audio streams, refreshing expired PoToken/YouTube clients after idle, and reducing stale stream cache TTLs.
+**Instant Track Taps & Search** — eager Search screen mounting, isolated overlay subscriptions, instant metadata hydration on clicks, and deferred UI logging.
+**Smoother Scrolling & Stability** — throttled hover/pointer effects, stabilized Home page callbacks, and tighter background queue sync.`;
 
 export type ReleaseNoteSegment =
   | { kind: "text"; value: string }

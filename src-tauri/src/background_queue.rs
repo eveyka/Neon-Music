@@ -18,6 +18,8 @@ pub(crate) struct BackgroundQueueTrack {
     pub(crate) source: Option<NativeAudioSource>,
 }
 
+const SOURCE_CACHE_TTL: Duration = Duration::from_secs(20 * 60);
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct NativeQueueSyncPayload {
@@ -26,6 +28,10 @@ pub(crate) struct NativeQueueSyncPayload {
     pub(crate) repeat_mode: String,
     pub(crate) stop_after_track_id: Option<String>,
     pub(crate) autoplay_enabled: bool,
+    #[serde(default)]
+    pub(crate) clear_stale_sources: bool,
+    #[serde(default)]
+    pub(crate) known_native_advance_count: Option<u64>,
 }
 
 #[derive(Clone, Serialize)]
@@ -61,6 +67,7 @@ struct BackgroundQueueInner {
     last_known_playing: bool,
     advance_in_flight: bool,
     prewarm_in_flight_gen: Option<u64>,
+    source_cached_at: HashMap<String, Instant>,
 }
 
 pub(crate) struct BackgroundQueueManager {
@@ -87,26 +94,75 @@ impl BackgroundQueueManager {
                 last_known_playing: false,
                 advance_in_flight: false,
                 prewarm_in_flight_gen: None,
+                source_cached_at: HashMap::new(),
             })),
         }
     }
 
     pub(crate) fn sync_queue(&self, payload: NativeQueueSyncPayload) {
         if let Ok(mut guard) = self.inner.lock() {
+            let now = Instant::now();
+            guard.repeat_mode = payload.repeat_mode;
+            guard.stop_after_track_id = payload.stop_after_track_id;
+            guard.autoplay_enabled = payload.autoplay_enabled;
+
+            if payload.clear_stale_sources {
+                guard.source_cached_at.clear();
+            }
+
+            let is_stale_js_sync = guard.advance_in_flight
+                || payload
+                    .known_native_advance_count
+                    .is_some_and(|known| known < guard.native_advance_count);
+
+            if is_stale_js_sync {
+                // Only merge freshly pre-resolved stream sources into existing Rust tracks;
+                // never clobber Rust's current_track_id or radio-discovered queue with stale JS state.
+                if !payload.clear_stale_sources {
+                    let mut incoming_sources: HashMap<String, NativeAudioSource> = HashMap::new();
+                    for t in payload.tracks {
+                        if let Some(source) = t.source {
+                            incoming_sources.insert(t.track_id, source);
+                        }
+                    }
+                    let mut updated_ids: Vec<String> = Vec::new();
+                    for existing in &mut guard.tracks {
+                        if existing.source.is_none() {
+                            if let Some(src) = incoming_sources.get(&existing.track_id) {
+                                existing.source = Some(src.clone());
+                                updated_ids.push(existing.track_id.clone());
+                            }
+                        }
+                    }
+                    for track_id in updated_ids {
+                        guard.source_cached_at.insert(track_id, now);
+                    }
+                }
+                return;
+            }
+
             let mut existing_sources: HashMap<String, NativeAudioSource> = HashMap::new();
-            for existing in &guard.tracks {
-                if let Some(source) = &existing.source {
-                    existing_sources.insert(existing.track_id.clone(), source.clone());
+            if !payload.clear_stale_sources {
+                for existing in &guard.tracks {
+                    if let Some(source) = &existing.source {
+                        let is_fresh = guard
+                            .source_cached_at
+                            .get(&existing.track_id)
+                            .is_some_and(|ts| now.duration_since(*ts) < SOURCE_CACHE_TTL);
+                        if is_fresh {
+                            existing_sources.insert(existing.track_id.clone(), source.clone());
+                        }
+                    }
                 }
             }
             guard.tracks = payload
                 .tracks
                 .into_iter()
                 .map(|mut track| {
-                    if track.source.is_none() {
-                        if let Some(cached) = existing_sources.get(&track.track_id) {
-                            track.source = Some(cached.clone());
-                        }
+                    if track.source.is_some() {
+                        guard.source_cached_at.insert(track.track_id.clone(), now);
+                    } else if let Some(cached) = existing_sources.get(&track.track_id) {
+                        track.source = Some(cached.clone());
                     }
                     track
                 })
@@ -114,16 +170,28 @@ impl BackgroundQueueManager {
             if payload.current_track_id.is_some() {
                 guard.current_track_id = payload.current_track_id;
             }
-            guard.repeat_mode = payload.repeat_mode;
-            guard.stop_after_track_id = payload.stop_after_track_id;
-            guard.autoplay_enabled = payload.autoplay_enabled;
         }
     }
 
     pub(crate) fn on_js_load_or_transition(&self, track_id: &str, duration_sec: f64, started_playing: bool) {
         if let Ok(mut guard) = self.inner.lock() {
             guard.current_track_id = Some(track_id.to_string());
-            guard.last_loaded_duration_sec = duration_sec;
+            let resolved_dur = if duration_sec > 0.0 {
+                for item in &mut guard.tracks {
+                    if item.track_id == track_id && item.duration_sec <= 0.0 {
+                        item.duration_sec = duration_sec;
+                    }
+                }
+                duration_sec
+            } else {
+                guard
+                    .tracks
+                    .iter()
+                    .find(|t| t.track_id == track_id)
+                    .map(|t| t.duration_sec.max(0.0))
+                    .unwrap_or(0.0)
+            };
+            guard.last_loaded_duration_sec = resolved_dur;
             if started_playing {
                 guard.user_paused = false;
                 guard.last_known_playing = true;
@@ -227,6 +295,7 @@ pub(crate) fn on_native_track_ended(
     track_id: String,
     pos_sec: f64,
     duration_sec: f64,
+    stream_failed: bool,
 ) {
     let Some(manager) = app.try_state::<BackgroundQueueManager>() else {
         return;
@@ -242,12 +311,20 @@ pub(crate) fn on_native_track_ended(
     {
         let app_clone = app.clone();
         tauri::async_runtime::spawn(async move {
-            handle_android_background_track_end(app_clone, track_id, pos_sec, duration_sec, seq).await;
+            handle_android_background_track_end(
+                app_clone,
+                track_id,
+                pos_sec,
+                duration_sec,
+                stream_failed,
+                seq,
+            )
+            .await;
         });
     }
     #[cfg(not(target_os = "android"))]
     {
-        let _ = (app, track_id, pos_sec, duration_sec, seq);
+        let _ = (app, track_id, pos_sec, duration_sec, stream_failed, seq);
     }
 }
 
@@ -257,6 +334,7 @@ async fn handle_android_background_track_end(
     ended_track_id: String,
     pos_sec: f64,
     duration_sec: f64,
+    stream_failed: bool,
     initial_seq: u64,
 ) {
     let in_foreground = is_android_app_in_foreground();
@@ -293,7 +371,15 @@ async fn handle_android_background_track_end(
         }
     }
 
-    advance_after_ended(&app, &ended_track_id, pos_sec, duration_sec, initial_seq).await;
+    advance_after_ended(
+        &app,
+        &ended_track_id,
+        pos_sec,
+        duration_sec,
+        stream_failed,
+        initial_seq,
+    )
+    .await;
 }
 
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
@@ -302,6 +388,7 @@ async fn advance_after_ended(
     ended_track_id: &str,
     pos_sec: f64,
     duration_sec: f64,
+    stream_failed: bool,
     expected_seq: u64,
 ) {
     let Some(manager) = app.try_state::<BackgroundQueueManager>() else {
@@ -336,12 +423,13 @@ async fn advance_after_ended(
             return;
         }
 
-        let is_premature = duration_sec > 35.0
-            && pos_sec < duration_sec - 15.0
+        let is_premature = (stream_failed
+            || (duration_sec > 35.0 && pos_sec < duration_sec - 15.0))
             && guard.premature_retried_track_id.as_deref() != Some(ended_track_id);
 
         if is_premature {
             guard.premature_retried_track_id = Some(ended_track_id.to_string());
+            guard.source_cached_at.remove(ended_track_id);
             // Clear cached URL so premature reload never replays an expired or 403 stream URL.
             for item in &mut guard.tracks {
                 if item.track_id == ended_track_id {
@@ -396,8 +484,11 @@ async fn advance_after_ended(
         if !fetched_radio.is_empty() {
             if let Ok(mut guard) = inner_arc.lock() {
                 if guard.audio_generation == expected_seq && !guard.user_paused {
+                    let recent_start = guard.tracks.len().saturating_sub(25);
                     for rt in fetched_radio {
-                        if !guard.tracks.iter().any(|existing| existing.track_id == rt.track_id) {
+                        if rt.track_id != ended_track_id
+                            && !guard.tracks[recent_start..].iter().any(|existing| existing.track_id == rt.track_id)
+                        {
                             guard.tracks.push(rt);
                         }
                     }
@@ -443,8 +534,11 @@ async fn advance_after_ended(
                     let mut fresh_candidates = Vec::new();
                     if let Ok(mut guard) = inner_arc.lock() {
                         if guard.audio_generation == expected_seq && !guard.user_paused {
+                            let recent_start = guard.tracks.len().saturating_sub(25);
                             for rt in radio_tracks {
-                                if !guard.tracks.iter().any(|existing| existing.track_id == rt.track_id) {
+                                if rt.track_id != ended_track_id
+                                    && !guard.tracks[recent_start..].iter().any(|existing| existing.track_id == rt.track_id)
+                                {
                                     fresh_candidates.push(rt.clone());
                                     guard.tracks.push(rt);
                                 }
@@ -496,13 +590,51 @@ pub(crate) async fn handle_native_media_command(app: &AppHandle, command: &str) 
         return false;
     }
 
+    if let Some(rest) = command.strip_prefix("resumeFromCall:") {
+        let resume_sec = rest.trim().parse::<f64>().unwrap_or(0.0).max(0.0);
+        let (meta, seq) = {
+            let Ok(mut guard) = manager.inner.lock() else {
+                return false;
+            };
+            if guard.advance_in_flight {
+                return true;
+            }
+            guard.user_paused = false;
+            guard.advance_in_flight = true;
+            guard.audio_generation = guard.audio_generation.saturating_add(1);
+            (
+                current_track_meta(&guard).map(|mut m| {
+                    m.source = None;
+                    m
+                }),
+                guard.audio_generation,
+            )
+        };
+        let _ = audio::request(&native_audio, |reply| audio::Command::SetOutputDevice {
+            id: None,
+            reply,
+        });
+        let _in_flight_guard = InFlightGuard(Arc::clone(&manager.inner));
+        if let Some(track) = meta {
+            if try_load_and_play_track(app, &manager.inner, &track, seq, resume_sec, false).await {
+                return true;
+            }
+            return try_load_and_play_track(app, &manager.inner, &track, seq, 0.0, false).await;
+        }
+        return false;
+    }
+
     match command {
         "pause" => {
+            let pos = audio::request(&native_audio, audio::Command::QueryPosition)
+                .unwrap_or(0.0)
+                .max(0.0)
+                .round() as i64;
             manager.on_js_pause_or_stop(false);
             let _ = native_audio.send(audio::Command::Pause);
             if let Ok(guard) = manager.inner.lock() {
                 if let Some(track) = current_track_meta(&guard) {
-                    notify_platform_media(&track, false, 0, "paused");
+                    notify_platform_media(&track, false, pos, "paused");
                 }
                 emit_sync_state(app, &guard);
             }
@@ -512,9 +644,13 @@ pub(crate) async fn handle_native_media_command(app: &AppHandle, command: &str) 
             manager.on_js_play();
             let play_res = audio::request(&native_audio, audio::Command::Play);
             if matches!(play_res, Ok(Ok(()))) {
+                let pos = audio::request(&native_audio, audio::Command::QueryPosition)
+                    .unwrap_or(0.0)
+                    .max(0.0)
+                    .round() as i64;
                 if let Ok(guard) = manager.inner.lock() {
                     if let Some(track) = current_track_meta(&guard) {
-                        notify_platform_media(&track, true, 0, "playing");
+                        notify_platform_media(&track, true, pos, "playing");
                     }
                     emit_sync_state(app, &guard);
                 }
@@ -667,6 +803,7 @@ fn store_resolved_source(
     source: &NativeAudioSource,
 ) {
     if let Ok(mut guard) = inner.lock() {
+        guard.source_cached_at.insert(track_id.to_string(), Instant::now());
         for item in &mut guard.tracks {
             if item.track_id == track_id {
                 item.source = Some(source.clone());
@@ -678,12 +815,27 @@ fn store_resolved_source(
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 fn clear_resolved_source(inner: &Arc<Mutex<BackgroundQueueInner>>, track_id: &str) {
     if let Ok(mut guard) = inner.lock() {
+        guard.source_cached_at.remove(track_id);
         for item in &mut guard.tracks {
             if item.track_id == track_id {
                 item.source = None;
             }
         }
     }
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn is_source_fresh(inner: &Arc<Mutex<BackgroundQueueInner>>, track_id: &str) -> bool {
+    inner
+        .lock()
+        .ok()
+        .and_then(|guard| {
+            guard
+                .source_cached_at
+                .get(track_id)
+                .map(|ts| Instant::now().duration_since(*ts) < SOURCE_CACHE_TTL)
+        })
+        .unwrap_or(false)
 }
 
 /// Resolves and decodes `track` onto either the active (`standby = false`) or standby
@@ -723,17 +875,19 @@ async fn resolve_and_load_native_track(
     }
 
     if let Some(source) = track.source.clone() {
-        if let Ok(dur) = native_audio_load_internal(
-            app,
-            native_audio,
-            track.track_id.clone(),
-            source,
-            Some(track.duration_sec),
-            Some(standby),
-        )
-        .await
-        {
-            return Some(dur);
+        if is_source_fresh(inner, &track.track_id) {
+            if let Ok(dur) = native_audio_load_internal(
+                app,
+                native_audio,
+                track.track_id.clone(),
+                source,
+                Some(track.duration_sec),
+                Some(standby),
+            )
+            .await
+            {
+                return Some(dur);
+            }
         }
         clear_resolved_source(inner, &track.track_id);
     }
@@ -791,7 +945,14 @@ async fn try_load_and_play_track(
             fade_ms: 0,
             reply,
         }) {
-            if commit_native_advance(app, inner, track, expected_seq, track.duration_sec.max(0.0)) {
+            let known_dur = inner
+                .lock()
+                .ok()
+                .and_then(|g| g.tracks.iter().find(|t| t.track_id == track.track_id).map(|t| t.duration_sec))
+                .unwrap_or(track.duration_sec)
+                .max(track.duration_sec)
+                .max(0.0);
+            if commit_native_advance(app, inner, track, expected_seq, known_dur) {
                 return true;
             }
         }
@@ -947,8 +1108,11 @@ fn spawn_background_prewarm(
                 if !radio_tracks.is_empty() {
                     if let Ok(mut guard) = inner_clone.lock() {
                         if guard.audio_generation == expected_seq && !guard.user_paused {
+                            let recent_start = guard.tracks.len().saturating_sub(25);
                             for rt in radio_tracks {
-                                if !guard.tracks.iter().any(|existing| existing.track_id == rt.track_id) {
+                                if rt.track_id != current_track_id
+                                    && !guard.tracks[recent_start..].iter().any(|existing| existing.track_id == rt.track_id)
+                                {
                                     guard.tracks.push(rt);
                                 }
                             }
@@ -962,41 +1126,54 @@ fn spawn_background_prewarm(
             return;
         }
 
-        let next_candidate = {
+        let next_candidates = {
             let Ok(guard) = inner_clone.lock() else {
                 return;
             };
-            build_next_candidates(&guard, &current_track_id).into_iter().next()
+            build_next_candidates(&guard, &current_track_id)
         };
-        let Some(cand) = next_candidate else {
-            return;
-        };
-        if cand.track_id.is_empty() || cand.track_id == current_track_id {
-            return;
-        }
-
         let Some(native_audio) = app_clone.try_state::<audio::NativeAudio>() else {
             return;
         };
-        if matches!(
-            audio::request(&native_audio, |reply| audio::Command::HasStandby {
-                track_id: cand.track_id.clone(),
-                reply,
-            }),
-            Ok(true)
-        ) {
-            return;
-        }
 
-        let _ = resolve_and_load_native_track(
-            &app_clone,
-            &native_audio,
-            &inner_clone,
-            &cand,
-            expected_seq,
-            true,
-        )
-        .await;
+        for cand in next_candidates.into_iter().take(2) {
+            if !is_generation_current(&inner_clone, expected_seq) {
+                return;
+            }
+            if cand.track_id.is_empty() || cand.track_id == current_track_id {
+                continue;
+            }
+            if matches!(
+                audio::request(&native_audio, |reply| audio::Command::HasStandby {
+                    track_id: cand.track_id.clone(),
+                    reply,
+                }),
+                Ok(true)
+            ) {
+                return;
+            }
+            if let Some(dur) = resolve_and_load_native_track(
+                &app_clone,
+                &native_audio,
+                &inner_clone,
+                &cand,
+                expected_seq,
+                true,
+            )
+            .await
+            {
+                if dur > 0.0 {
+                    if let Ok(mut guard) = inner_clone.lock() {
+                        for item in &mut guard.tracks {
+                            if item.track_id == cand.track_id && item.duration_sec <= 0.0 {
+                                item.duration_sec = dur;
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+        }
     });
 }
 

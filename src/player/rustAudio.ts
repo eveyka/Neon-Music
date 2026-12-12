@@ -24,7 +24,7 @@ type PositionEvent = {
   durationSec: number;
 };
 
-type EndedEvent = { trackId: string };
+type EndedEvent = { trackId: string; streamFailed?: boolean };
 
 export type BackgroundQueueTrackInput = {
   trackId: string;
@@ -41,6 +41,8 @@ export type NativeQueueSyncPayload = {
   repeatMode: string;
   stopAfterTrackId: string | null;
   autoplayEnabled: boolean;
+  clearStaleSources?: boolean;
+  knownNativeAdvanceCount?: number;
 };
 
 export type BackgroundPlaybackSyncState = {
@@ -65,7 +67,7 @@ let lastPositionAtMs = 0;
 let isClockRunning = false;
 let clockRate = 1;
 let latestNativeAdvanceCount = 0;
-let endedListener: (() => void) | null = null;
+let endedListener: ((streamFailed?: boolean) => void) | null = null;
 let syncListener: ((state: BackgroundPlaybackSyncState) => void) | null = null;
 let unlisten: Promise<UnlistenFn[]> | null = null;
 
@@ -98,7 +100,7 @@ function ensureListening(): Promise<UnlistenFn[]> {
         // Zeroed after, not before: the listener needs the final position to tell a track that
         // finished from a stream that died.
         isClockRunning = false;
-        endedListener?.();
+        endedListener?.(Boolean(event.payload?.streamFailed));
         activeTrackId = null;
         positionSec = 0;
         positionTrackId = null;
@@ -123,7 +125,7 @@ function ensureListening(): Promise<UnlistenFn[]> {
   return unlisten;
 }
 
-export function setEndedListener(listener: (() => void) | null): void {
+export function setEndedListener(listener: ((streamFailed?: boolean) => void) | null): void {
   endedListener = listener;
   if (listener) void ensureListening();
 }

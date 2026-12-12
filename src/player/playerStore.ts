@@ -127,7 +127,8 @@ type PlayerControllerMethod =
   | "tickTransition"
   | "checkBackgroundTrackEnded"
   | "handleTrackEndedViaBridge"
-  | "syncWithNativeBackgroundState";
+  | "syncWithNativeBackgroundState"
+  | "invalidateAllStreamCaches";
 
 export type PlayerControllerActions = Pick<PlayerController, PlayerControllerMethod>;
 
@@ -138,6 +139,7 @@ class ActivePlayerController implements PlayerControllerActions {
   syncWithNativeBackgroundState = (
     overrideState?: Parameters<PlayerController["syncWithNativeBackgroundState"]>[0],
   ) => tabManager.getActivePlayer().syncWithNativeBackgroundState(overrideState);
+  invalidateAllStreamCaches = () => tabManager.invalidateAllStreamCaches();
   markAudioRouteNeedsRefresh = () =>
     tabManager.getActivePlayer().markAudioRouteNeedsRefresh();
   handleAudioOutputDeviceChanged = () =>
@@ -152,13 +154,18 @@ class ActivePlayerController implements PlayerControllerActions {
     autoplayWhenQueueEnds?: Parameters<PlayerController["playTrackById"]>[2],
     shufflePlaylist?: Parameters<PlayerController["playTrackById"]>[3],
     queueContext?: Parameters<PlayerController["playTrackById"]>[4],
-  ) => (await tabManager.claimFocusedPlayer()).playTrackById(
-    videoId,
-    playbackQueue,
-    autoplayWhenQueueEnds,
-    shufflePlaylist,
-    queueContext,
-  );
+    internalOptions?: Parameters<PlayerController["playTrackById"]>[5],
+  ) => {
+    const player = tabManager.getFocusedPlayerIfOwner() ?? await tabManager.claimFocusedPlayer();
+    return player.playTrackById(
+      videoId,
+      playbackQueue,
+      autoplayWhenQueueEnds,
+      shufflePlaylist,
+      queueContext,
+      internalOptions,
+    );
+  };
   play = () => tabManager.getActivePlayer().play();
   pause = () => tabManager.getActivePlayer().pause();
   togglePlayPause = () => tabManager.getActivePlayer().togglePlayPause();

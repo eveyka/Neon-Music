@@ -14,7 +14,7 @@ import { getAppSetting, removeAppSetting, setAppSetting } from "../../internal/a
 import { createSerialQueue } from "../../internal/asyncQueue";
 import { clearCache, getCachedJson, setCachedJson } from "../../internal/cache";
 import { logInternalDebug, logInternalError, logInternalInfo, logInternalWarn } from "../../internal/logging";
-import { mintPoToken, warmPoToken } from "./poToken";
+import { invalidatePoTokenCache, mintPoToken, warmPoToken } from "./poToken";
 import {
   buildMusicVideoSearchQuery,
   type MusicVideoCandidate,
@@ -91,10 +91,12 @@ type CachedResolvedStream = {
   expiresAt: number;
 };
 
-const STREAM_URL_CACHE_TTL_MS = 45 * 60 * 1000;
+const STREAM_URL_CACHE_TTL_MS = 20 * 60 * 1000;
 const MAX_STREAM_URL_CACHE_ENTRIES = 120;
 const streamUrlCache = new Map<string, CachedResolvedStream>();
 const inFlightStreamResolves = new Map<string, Promise<{ url: string; mimeType: string; cookie?: string }>>();
+const lastResolvedClientByTrack = new Map<string, ClientLabel>();
+const deprioritizedClientByTrack = new Map<string, { label: ClientLabel; until: number }>();
 
 function getCachedStreamUrl(key: string): { url: string; mimeType: string; cookie?: string } | null {
   const entry = streamUrlCache.get(key);
@@ -523,6 +525,7 @@ export class YouTubeMusicDataSource extends DataSource {
   private readonly lyricsRefreshPromises = new Map<string, Promise<Lyrics>>();
   private readonly browseRefreshPromises = new Map<string, Promise<BrowsePage>>();
   private musicClientMetadataCache: { clientVersion: string; apiKey?: string; fetchedAt: number } | null = null;
+  private musicClientMetadataPromise: Promise<void> | null = null;
   private readonly artistSubscriptionOverrides = new Map<string, { subscribed: boolean; expiresAt: number }>();
 
   constructor() {
@@ -700,46 +703,54 @@ export class YouTubeMusicDataSource extends DataSource {
     return label === "music" ? this.getMusicClient() : this.getWebClient();
   }
 
-  private async refreshMusicClientMetadata(client: Innertube): Promise<void> {
-    try {
-      const response = await tauriFetch("https://music.youtube.com/", {
-        headers: {
-          Accept: "text/html",
-        },
-      });
-      if (!response.ok) {
-        throw new Error(`YouTube Music bootstrap returned HTTP ${response.status}.`);
-      }
-
-      const html = await response.text();
-      const clientVersion = html.match(/"INNERTUBE_CLIENT_VERSION":"([^"]+)"/)?.[1];
-      const apiKey = html.match(/"INNERTUBE_API_KEY":"([^"]+)"/)?.[1];
-
-      if (!clientVersion) {
-        throw new Error("YouTube Music bootstrap did not contain a client version.");
-      }
-
-      client.session.context.client.clientVersion = clientVersion;
-      client.session.context.client.originalUrl = "https://music.youtube.com";
-      if (client.session.context.client.mainAppWebInfo) {
-        client.session.context.client.mainAppWebInfo.graftUrl = "https://music.youtube.com";
-      }
-      if (apiKey) client.session.api_key = apiKey;
-      this.musicClientMetadataCache = {
-        clientVersion,
-        apiKey,
-        fetchedAt: Date.now(),
-      };
-
-      logInternalInfo("YouTubeMusicDataSource.refreshMusicClientMetadata success", {
-        clientVersion,
-      });
-    } catch (error) {
-      logInternalWarn("YouTubeMusicDataSource.refreshMusicClientMetadata failed", {
-        error: error instanceof Error ? error.message : String(error),
-        fallbackVersion: client.session.context.client.clientVersion,
-      });
+  private refreshMusicClientMetadata(client: Innertube): Promise<void> {
+    if (this.musicClientMetadataPromise) {
+      return this.musicClientMetadataPromise;
     }
+    this.musicClientMetadataPromise = (async () => {
+      try {
+        const response = await tauriFetch("https://music.youtube.com/", {
+          headers: {
+            Accept: "text/html",
+          },
+        });
+        if (!response.ok) {
+          throw new Error(`YouTube Music bootstrap returned HTTP ${response.status}.`);
+        }
+
+        const html = await response.text();
+        const clientVersion = html.match(/"INNERTUBE_CLIENT_VERSION":"([^"]+)"/)?.[1];
+        const apiKey = html.match(/"INNERTUBE_API_KEY":"([^"]+)"/)?.[1];
+
+        if (!clientVersion) {
+          throw new Error("YouTube Music bootstrap did not contain a client version.");
+        }
+
+        client.session.context.client.clientVersion = clientVersion;
+        client.session.context.client.originalUrl = "https://music.youtube.com";
+        if (client.session.context.client.mainAppWebInfo) {
+          client.session.context.client.mainAppWebInfo.graftUrl = "https://music.youtube.com";
+        }
+        if (apiKey) client.session.api_key = apiKey;
+        this.musicClientMetadataCache = {
+          clientVersion,
+          apiKey,
+          fetchedAt: Date.now(),
+        };
+
+        logInternalInfo("YouTubeMusicDataSource.refreshMusicClientMetadata success", {
+          clientVersion,
+        });
+      } catch (error) {
+        logInternalWarn("YouTubeMusicDataSource.refreshMusicClientMetadata failed", {
+          error: error instanceof Error ? error.message : String(error),
+          fallbackVersion: client.session.context.client.clientVersion,
+        });
+      } finally {
+        this.musicClientMetadataPromise = null;
+      }
+    })();
+    return this.musicClientMetadataPromise;
   }
 
   private applyDelegationContext(client: Innertube): void {
@@ -769,13 +780,20 @@ export class YouTubeMusicDataSource extends DataSource {
   }
 
   /**
-   * Drops all cached Innertube clients after network reconnection or idle suspension.
+   * Drops all cached Innertube clients, resolved stream URLs, and stale PO tokens
+   * after network reconnection or idle suspension.
    */
   resetStaleClients(): void {
     logInternalInfo("YouTubeMusicDataSource.resetStaleClients dropping cached clients");
     this.downloadClientPromise = null;
     this.musicClientPromise = null;
     this.webClientPromise = null;
+    this.videoBasicInfoCache.clear();
+    this.videoStreamDetailsCache.clear();
+    lastResolvedClientByTrack.clear();
+    deprioritizedClientByTrack.clear();
+    clearStreamUrlCache();
+    invalidatePoTokenCache();
   }
 
   private resetMusicSessionSelection(): void {
@@ -3161,7 +3179,9 @@ export class YouTubeMusicDataSource extends DataSource {
     }
     const { cookie, accountChanged, slotId } = signInResult;
     this.musicCookie = cookie;
-    void persistCookieBackup(cookie).catch(() => {});
+    this.libraryRefreshPromise = null;
+    this.accountCandidateCache = null;
+    await persistCookieBackup(cookie).catch(() => {});
     if (accountChanged) {
       clearStreamUrlCache();
     }
@@ -3171,20 +3191,12 @@ export class YouTubeMusicDataSource extends DataSource {
       accountChanged,
     });
 
-    /*
-     * The same account signing in again is a renewal, not a new session, so it is treated as
-     * one: the cached library stays, the chosen channel stays, and only the clients holding the
-     * old cookie are rebuilt. Clearing regardless is what turned every lapsed session into a
-     * full resync behind the sign-in overlay — for an account whose cache was still correct.
-     *
-     * This is also "add another Google account" — the Rust side stores whatever account this
-     * turns out to be as an *additional* slot rather than replacing one, so from here on out the
-     * only difference between a first sign-in, a lapsed-session renewal, and adding a second
-     * account is this one flag.
-     */
     if (!accountChanged) {
       this.resetMusicClients();
-      await this.getMusicClient();
+      const client = await this.getMusicClient();
+      if (!this.musicClientMetadataCache) {
+        await this.refreshMusicClientMetadata(client);
+      }
       void this.captureAccountProfile(slotId);
       logInternalInfo("YouTubeMusicDataSource.signIn success (session renewed)");
       return;
@@ -3198,7 +3210,10 @@ export class YouTubeMusicDataSource extends DataSource {
       });
     }
     this.resetMusicSessionSelection();
-    await this.getMusicClient();
+    const client = await this.getMusicClient();
+    if (!this.musicClientMetadataCache) {
+      await this.refreshMusicClientMetadata(client);
+    }
     void this.captureAccountProfile(slotId);
     logInternalInfo("YouTubeMusicDataSource.signIn success");
   }
@@ -3243,13 +3258,16 @@ export class YouTubeMusicDataSource extends DataSource {
   async cancelSignIn(): Promise<void> {
     if (typeof window !== "undefined") {
       const win = window as unknown as {
+        __neno_on_google_signin_cancelled?: () => void;
         __zuno_on_google_signin_cancelled?: () => void;
         AndroidMediaBridge?: { cancelSignInGoogle?: () => void };
       };
       if (win.AndroidMediaBridge?.cancelSignInGoogle) {
         win.AndroidMediaBridge.cancelSignInGoogle();
       }
-      if (win.__zuno_on_google_signin_cancelled) {
+      if (win.__neno_on_google_signin_cancelled) {
+        win.__neno_on_google_signin_cancelled();
+      } else if (win.__zuno_on_google_signin_cancelled) {
         win.__zuno_on_google_signin_cancelled();
       }
     }
@@ -3275,7 +3293,14 @@ export class YouTubeMusicDataSource extends DataSource {
    */
   async signOut(): Promise<boolean> {
     logInternalInfo("YouTubeMusicDataSource.signOut start");
-    const fallbackCookie = await invoke<string | null>("delete_youtube_music_cookie");
+    this.musicCookie = null;
+    this.libraryRefreshPromise = null;
+    this.musicClientMetadataCache = null;
+    this.musicClientMetadataPromise = null;
+    this.preferredAccountKeyCache = null;
+    const fallbackCookie = await invoke<string | null>("delete_youtube_music_cookie", {
+      clearAll: true,
+    });
     clearStreamUrlCache();
     try {
       await clearCache();
@@ -3286,12 +3311,12 @@ export class YouTubeMusicDataSource extends DataSource {
     }
     this.musicCookie = fallbackCookie;
     if (fallbackCookie) {
-      void persistCookieBackup(fallbackCookie).catch(() => {});
+      await persistCookieBackup(fallbackCookie).catch(() => {});
     } else {
-      void clearCookieBackup();
+      await clearCookieBackup();
     }
     this.resetMusicSessionSelection();
-    this.resetMusicClients();
+    this.resetStaleClients();
     if (fallbackCookie) {
       await this.getMusicClient();
       logInternalInfo("YouTubeMusicDataSource.signOut success (fell back to another stored account)");
@@ -5997,6 +6022,13 @@ export class YouTubeMusicDataSource extends DataSource {
 
   invalidateStreamUrl(trackId: string): void {
     invalidateCachedStreamUrlForTrack(trackId);
+    const failedClient = lastResolvedClientByTrack.get(trackId);
+    if (failedClient) {
+      deprioritizedClientByTrack.set(trackId, {
+        label: failedClient,
+        until: Date.now() + 5 * 60 * 1000,
+      });
+    }
   }
 
   private async resolveStream(
@@ -6004,7 +6036,18 @@ export class YouTubeMusicDataSource extends DataSource {
     quality: AudioQuality,
     clientOrder: readonly ClientLabel[],
   ): Promise<{ url: string; mimeType: string; cookie?: string; contentLength?: number }> {
-    const cacheKey = `${this.getAccountCacheScope()}:${track.id}:${quality}:${clientOrder.join(",")}`;
+    const deprioritized = deprioritizedClientByTrack.get(track.id);
+    let effectiveOrder = clientOrder;
+    if (deprioritized && Date.now() < deprioritized.until && clientOrder.includes(deprioritized.label)) {
+      effectiveOrder = [
+        ...clientOrder.filter((label) => label !== deprioritized.label),
+        deprioritized.label,
+      ];
+    } else if (deprioritized && Date.now() >= deprioritized.until) {
+      deprioritizedClientByTrack.delete(track.id);
+    }
+
+    const cacheKey = `${this.getAccountCacheScope()}:${track.id}:${quality}:${effectiveOrder.join(",")}`;
     const cached = getCachedStreamUrl(cacheKey);
     if (cached) {
       logInternalInfo("YouTubeMusicDataSource.resolveStream cache hit", { trackId: track.id });
@@ -6022,7 +6065,7 @@ export class YouTubeMusicDataSource extends DataSource {
       let streamMimeType = "audio/webm; codecs=\"opus\"";
       let streamContentLength: number | undefined = undefined;
 
-      for (const label of clientOrder) {
+      for (const label of effectiveOrder) {
         try {
           const yt = await this.getClient(label);
           // Both download and music clients are attested with a PO token so playback streams
@@ -6142,6 +6185,13 @@ export class YouTubeMusicDataSource extends DataSource {
         cookie: streamClient === "download" ? undefined : (this.musicCookie ?? undefined),
         contentLength: streamContentLength,
       };
+      if (streamClient) {
+        lastResolvedClientByTrack.set(track.id, streamClient);
+        if (lastResolvedClientByTrack.size > 200) {
+          const oldest = lastResolvedClientByTrack.keys().next().value;
+          if (oldest) lastResolvedClientByTrack.delete(oldest);
+        }
+      }
       setCachedStreamUrl(cacheKey, resolved);
       return resolved;
     })().finally(() => {
@@ -6687,10 +6737,7 @@ export class YouTubeMusicDataSource extends DataSource {
     quality: AudioQuality = getStreamingQuality(),
   ): Promise<{ url: string; mimeType: string; cookie?: string; contentLength?: number }> {
     const authFirst = usesAuthenticatedStreaming() && Boolean(this.musicCookie);
-    // If downloadClient isn't ready yet but musicClient is already warm from Home/Library load,
-    // use musicClient first so the first song play doesn't stall waiting on a second Innertube init.
-    const musicAlreadyWarm = Boolean(this.musicClientPromise) && !this.downloadClientPromise;
-    const order: ClientLabel[] = authFirst || musicAlreadyWarm
+    const order: ClientLabel[] = authFirst
       ? ["music", "download", "web"]
       : ["download", "music", "web"];
     return this.resolveStream(track, quality, order);

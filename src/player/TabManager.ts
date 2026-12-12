@@ -192,8 +192,22 @@ export class TabManager {
   async claimFocusedPlayer(): Promise<PlayerController> {
     const focused = this.active;
     if (!focused) throw new Error("No focused music tab.");
-    await this.setPlaybackOwner(focused.id);
+    if (this.playbackOwnerId !== focused.id) {
+      await this.setPlaybackOwner(focused.id);
+    }
     return focused.player;
+  }
+
+  getFocusedPlayerIfOwner(): PlayerController | null {
+    const focused = this.active;
+    if (!focused || this.playbackOwnerId !== focused.id) return null;
+    return focused.player;
+  }
+
+  invalidateAllStreamCaches(): void {
+    for (const tab of this.tabs.values()) {
+      tab.player.invalidateAllStreamCaches();
+    }
   }
 
   removeTab(id: MusicTabId): void {

@@ -125,6 +125,23 @@ class MediaPlaybackService : Service() {
         ) {
             val resolvedState = playbackState ?: if (isPlaying) "playing" else "paused"
             isPlaybackActive = isPlaying || resolvedState == "loading" || resolvedState == "playing"
+            val existing = instance
+            if (existing != null && isServiceRunning && !existing.isStopping) {
+                existing.resumeHandler.post {
+                    if (!existing.isStopping) {
+                        existing.applyUpdate(
+                            title,
+                            artist,
+                            isPlaying,
+                            artworkUrl,
+                            durationSec,
+                            positionSec,
+                            resolvedState
+                        )
+                    }
+                }
+                return
+            }
             val intent = Intent(context, MediaPlaybackService::class.java).apply {
                 action = ACTION_UPDATE
                 putExtra(EXTRA_TITLE, title)
@@ -171,6 +188,15 @@ class MediaPlaybackService : Service() {
 
         fun syncPosition(context: Context, positionSec: Long) {
             if (!isServiceRunning) return
+            val existing = instance
+            if (existing != null && !existing.isStopping) {
+                existing.resumeHandler.post {
+                    if (!existing.isStopping) {
+                        existing.applySyncPosition(positionSec)
+                    }
+                }
+                return
+            }
             val intent = Intent(context, MediaPlaybackService::class.java).apply {
                 action = ACTION_SYNC_POSITION
                 putExtra(EXTRA_POSITION_SEC, positionSec)
@@ -185,6 +211,13 @@ class MediaPlaybackService : Service() {
         fun stop(context: Context) {
             isPlaybackActive = false
             if (!isServiceRunning) return
+            val existing = instance
+            if (existing != null && !existing.isStopping) {
+                existing.resumeHandler.post {
+                    existing.applyStop()
+                }
+                return
+            }
             val intent = Intent(context, MediaPlaybackService::class.java).apply {
                 action = ACTION_STOP
             }
@@ -507,6 +540,9 @@ class MediaPlaybackService : Service() {
     private var durationSec: Long = 0L
     private var positionSec: Long = 0L
     private var lastPlaybackPositionSec: Long = 0L
+    private var isForegroundStarted: Boolean = false
+    @Volatile
+    private var isStopping: Boolean = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -524,7 +560,7 @@ class MediaPlaybackService : Service() {
                     act.pumpBackgroundWebView()
                 } catch (_: Throwable) {}
             }
-            serviceKeepaliveHandler.postDelayed(this, 2500L)
+            serviceKeepaliveHandler.postDelayed(this, 10000L)
         }
     }
 
@@ -543,6 +579,7 @@ class MediaPlaybackService : Service() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        isStopping = false
         isServiceRunning = true
         try {
             ensureNativeContext()
@@ -898,7 +935,8 @@ class MediaPlaybackService : Service() {
                     command == "playPause" ||
                     command == "audioDeviceChanged" ||
                     command == "outputDeviceChanged" ||
-                    command.startsWith("seekTo:")
+                    command.startsWith("seekTo:") ||
+                    command.startsWith("resumeFromCall:")
             if (supportsDirectNative) {
                 nativeCommandExecutor.execute {
                     try {
@@ -1009,23 +1047,126 @@ class MediaPlaybackService : Service() {
         }
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_STOP -> {
+    private fun applyStop() {
+        isStopping = true
+        isServiceRunning = false
+        pausedDueToInterruption = false
+        isInterruptedByCall = false
+        isInterruptedByAudioFocus = false
+        isInterruptedByBluetoothShift = false
+        isPlaying = false
+        isPlaybackActive = false
+        currentPlaybackState = "paused"
+        isForegroundStarted = false
+        syncServiceKeepalive()
+        sendMediaCommand("pause")
+        abandonAudioFocus()
+        unregisterNoisyReceiver()
+        releaseWakeLock(immediate = true)
+        stopForeground(true)
+        stopSelf()
+    }
+
+    private fun applySyncPosition(rawPosition: Long) {
+        val rawPos = rawPosition.coerceAtLeast(0L)
+        val clampedPos = if (durationSec > 0L) rawPos.coerceAtMost(durationSec) else rawPos
+        if (Math.abs(clampedPos - positionSec) >= 1L) {
+            positionSec = clampedPos
+            updateMediaSessionPlaybackState()
+        }
+    }
+
+    private fun applyUpdate(
+        newTitle: String,
+        newArtist: String,
+        newIsPlaying: Boolean,
+        newArtworkUrl: String?,
+        incomingDurationSec: Long,
+        rawPositionSec: Long,
+        newPlaybackState: String
+    ) {
+        val sameTrack = (newTitle == currentTitle) && (newArtist == currentArtist)
+        val newDurationSec = if (incomingDurationSec <= 0L && sameTrack && durationSec > 0L) {
+            durationSec
+        } else {
+            incomingDurationSec.coerceAtLeast(0L)
+        }
+        val clampedPos = rawPositionSec.coerceAtLeast(0L)
+        val newPositionSec = if (newDurationSec > 0L) clampedPos.coerceAtMost(newDurationSec) else clampedPos
+
+        var metadataChanged = (newTitle != currentTitle) ||
+            (newArtist != currentArtist) ||
+            (newDurationSec != durationSec)
+
+        if (newArtworkUrl.isNullOrBlank()) {
+            if (currentArtworkUrl != null || currentArtworkBitmap != null || loadingArtworkUrl != null) {
+                currentArtworkUrl = null
+                currentArtworkBitmap = null
+                loadingArtworkUrl = null
+                metadataChanged = true
+            }
+        } else if (newArtworkUrl != currentArtworkUrl) {
+            metadataChanged = true
+        }
+
+        val playStateChanged = (newIsPlaying != isPlaying) || (newPlaybackState != currentPlaybackState)
+
+        currentTitle = newTitle
+        currentArtist = newArtist
+        durationSec = newDurationSec
+        positionSec = newPositionSec
+        currentPlaybackState = newPlaybackState
+
+        if (newIsPlaying || newPlaybackState == "loading" || newPlaybackState == "playing") {
+            audioFocusAbandonHandler.removeCallbacks(audioFocusAbandonRunnable)
+            lastPlayStartTime = SystemClock.elapsedRealtime()
+            isPlaying = (newPlaybackState == "playing" || newPlaybackState == "loading")
+            isPlaybackActive = isPlaying
+            val interruptionInProgress =
+                isCallOngoing ||
+                    isSystemInCallMode() ||
+                    (pausedDueToInterruption &&
+                        SystemClock.elapsedRealtime() - lastInterruptionDispatchMs < 2000L)
+            if (!interruptionInProgress) {
                 pausedDueToInterruption = false
                 isInterruptedByCall = false
                 isInterruptedByAudioFocus = false
                 isInterruptedByBluetoothShift = false
-                isPlaying = false
-                isPlaybackActive = false
-                currentPlaybackState = "paused"
-                syncServiceKeepalive()
-                sendMediaCommand("pause")
-                abandonAudioFocus()
-                unregisterNoisyReceiver()
-                releaseWakeLock(immediate = true)
-                stopForeground(true)
-                stopSelf()
+            }
+            if (!hasAudioFocus && !isSystemInCallMode() && !isCallOngoing) {
+                requestAudioFocus()
+            }
+            acquireWakeLock()
+            registerNoisyReceiver()
+        } else {
+            isPlaying = false
+            isPlaybackActive = false
+            if (!pausedDueToInterruption) {
+                scheduleDelayedAbandonAudioFocus()
+            }
+            releaseWakeLock()
+            unregisterNoisyReceiver()
+        }
+        syncServiceKeepalive()
+
+        if (metadataChanged || playStateChanged || !isForegroundStarted) {
+            if (!newArtworkUrl.isNullOrBlank()) {
+                loadArtworkAsync(newArtworkUrl)
+            }
+            updateNotification()
+        } else {
+            updateMediaSessionPlaybackState()
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action != ACTION_STOP) {
+            isStopping = false
+            isServiceRunning = true
+        }
+        when (intent?.action) {
+            ACTION_STOP -> {
+                applyStop()
                 return START_NOT_STICKY
             }
             ACTION_PLAY -> {
@@ -1045,98 +1186,43 @@ class MediaPlaybackService : Service() {
                 sendMediaCommand("prev")
             }
             ACTION_SYNC_POSITION -> {
-                val rawPos = intent.getLongExtra(EXTRA_POSITION_SEC, positionSec).coerceAtLeast(0L)
-                val clampedPos = if (durationSec > 0L) rawPos.coerceAtMost(durationSec) else rawPos
-                if (Math.abs(clampedPos - positionSec) >= 1L) {
-                    positionSec = clampedPos
-                    updateMediaSessionPlaybackState()
-                }
+                applySyncPosition(intent.getLongExtra(EXTRA_POSITION_SEC, positionSec))
             }
             ACTION_UPDATE -> {
                 val newTitle = intent.getStringExtra(EXTRA_TITLE) ?: "Neno"
                 val newArtist = intent.getStringExtra(EXTRA_ARTIST) ?: "Playing"
                 val newIsPlaying = intent.getBooleanExtra(EXTRA_IS_PLAYING, true)
                 val incomingDurationSec = intent.getLongExtra(EXTRA_DURATION_SEC, 0L)
-                val sameTrack = (newTitle == currentTitle) && (newArtist == currentArtist)
-                val newDurationSec = if (incomingDurationSec <= 0L && sameTrack && durationSec > 0L) {
-                    durationSec
-                } else {
-                    incomingDurationSec.coerceAtLeast(0L)
-                }
-                val rawPositionSec = intent.getLongExtra(EXTRA_POSITION_SEC, 0L).coerceAtLeast(0L)
-                val newPositionSec = if (newDurationSec > 0L) rawPositionSec.coerceAtMost(newDurationSec) else rawPositionSec
+                val rawPositionSec = intent.getLongExtra(EXTRA_POSITION_SEC, 0L)
                 val newArtworkUrl = intent.getStringExtra(EXTRA_ARTWORK_URL)
                 val newPlaybackState = intent.getStringExtra(EXTRA_PLAYBACK_STATE) ?: if (newIsPlaying) "playing" else "paused"
-
-                var metadataChanged = (newTitle != currentTitle) ||
-                    (newArtist != currentArtist) ||
-                    (newDurationSec != durationSec)
-
-                if (newArtworkUrl.isNullOrBlank()) {
-                    if (currentArtworkUrl != null || currentArtworkBitmap != null || loadingArtworkUrl != null) {
-                        currentArtworkUrl = null
-                        currentArtworkBitmap = null
-                        loadingArtworkUrl = null
-                        metadataChanged = true
-                    }
-                } else if (newArtworkUrl != currentArtworkUrl) {
-                    metadataChanged = true
-                }
-
-                val playStateChanged = (newIsPlaying != isPlaying) || (newPlaybackState != currentPlaybackState)
-
-                currentTitle = newTitle
-                currentArtist = newArtist
-                durationSec = newDurationSec
-                positionSec = newPositionSec
-                currentPlaybackState = newPlaybackState
-
-                if (newIsPlaying || newPlaybackState == "loading" || newPlaybackState == "playing") {
-                    audioFocusAbandonHandler.removeCallbacks(audioFocusAbandonRunnable)
-                    lastPlayStartTime = SystemClock.elapsedRealtime()
-                    isPlaying = (newPlaybackState == "playing" || newPlaybackState == "loading")
-                    isPlaybackActive = isPlaying
-                    val interruptionInProgress =
-                        isCallOngoing ||
-                            isSystemInCallMode() ||
-                            (pausedDueToInterruption &&
-                                SystemClock.elapsedRealtime() - lastInterruptionDispatchMs < 2000L)
-                    if (!interruptionInProgress) {
-                        pausedDueToInterruption = false
-                        isInterruptedByCall = false
-                        isInterruptedByAudioFocus = false
-                        isInterruptedByBluetoothShift = false
-                    }
-                    if (!hasAudioFocus && !isSystemInCallMode() && !isCallOngoing) {
-                        requestAudioFocus()
-                    }
-                    acquireWakeLock()
-                    registerNoisyReceiver()
-                } else {
-                    isPlaying = false
-                    isPlaybackActive = false
-                    if (!pausedDueToInterruption) {
-                        scheduleDelayedAbandonAudioFocus()
-                    }
-                    releaseWakeLock()
-                    unregisterNoisyReceiver()
-                }
-                syncServiceKeepalive()
-
-                if (metadataChanged || playStateChanged) {
-                    if (!newArtworkUrl.isNullOrBlank()) {
-                        loadArtworkAsync(newArtworkUrl)
-                    }
-                    updateNotification()
-                } else {
-                    updateMediaSessionPlaybackState()
-                }
+                applyUpdate(
+                    newTitle,
+                    newArtist,
+                    newIsPlaying,
+                    newArtworkUrl,
+                    incomingDurationSec,
+                    rawPositionSec,
+                    newPlaybackState
+                )
             }
             else -> {
                 updateNotification()
             }
         }
+        if (!isForegroundStarted) {
+            updateNotification()
+        }
         return START_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (!isPlaying && !isPlaybackActive) {
+            applyStop()
+        } else {
+            updateNotification()
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     /**
@@ -1418,7 +1504,10 @@ class MediaPlaybackService : Service() {
                     .putString(MediaMetadataCompat.METADATA_KEY_TITLE, currentTitle)
                     .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, currentArtist)
                     .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, "Neon Music")
-                    .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, durationSec * 1000L)
+                    .putLong(
+                        MediaMetadataCompat.METADATA_KEY_DURATION,
+                        if (durationSec > 0L) durationSec * 1000L else -1L
+                    )
 
                 currentArtworkBitmap?.let {
                     metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, it)
@@ -1496,24 +1585,31 @@ class MediaPlaybackService : Service() {
 
             val notification = notificationBuilder.build()
 
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    startForeground(
-                        NOTIFICATION_ID,
-                        notification,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-                    )
-                } else {
-                    startForeground(NOTIFICATION_ID, notification)
+            if (!isForegroundStarted) {
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        startForeground(
+                            NOTIFICATION_ID,
+                            notification,
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                        )
+                    } else {
+                        startForeground(NOTIFICATION_ID, notification)
+                    }
+                    isForegroundStarted = true
+                } catch (e: Throwable) {
+                    e.printStackTrace()
+                    try {
+                        val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                        notificationManager?.notify(NOTIFICATION_ID, notification)
+                    } catch (_: Throwable) {}
                 }
-            } catch (e: Throwable) {
-                e.printStackTrace()
+            } else {
+                try {
+                    val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    notificationManager?.notify(NOTIFICATION_ID, notification)
+                } catch (_: Throwable) {}
             }
-
-            try {
-                val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                notificationManager?.notify(NOTIFICATION_ID, notification)
-            } catch (_: Throwable) {}
         } catch (e: Throwable) {
             e.printStackTrace()
         }
@@ -1525,6 +1621,7 @@ class MediaPlaybackService : Service() {
         }
         isPlaybackActive = false
         isServiceRunning = false
+        isForegroundStarted = false
         serviceKeepaliveActive = false
         stopCallModeMonitoring()
         stopTelephonyListener()

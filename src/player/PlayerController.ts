@@ -10,6 +10,7 @@ import { computeQueueWindow } from "./queueWindow";
 import { getOfflineTrack, isTrackDownloaded } from "./offlineStore";
 import { hasPreloadDeck } from "./preloadDeck";
 import { getAudioEngineMode, usesRustAudioEngine } from "../ui/settings/audioEngine";
+import { isMobileDevice } from "../ui/platform";
 import {
   ackBackgroundSyncState,
   beginTransition,
@@ -23,7 +24,7 @@ import {
 import { DiscordRpcService } from "./DiscordRPC";
 
 const QUEUE_BUFFER_AHEAD = 20;
-const STREAM_BUFFER_TTL_MS = 4 * 60 * 60 * 1000;
+const STREAM_BUFFER_TTL_MS = 20 * 60 * 1000;
 const STREAM_BUFFER_MAX_ENTRIES = 40;
 const BUFFER_STEP_DELAY_MS = 1400;
 
@@ -464,6 +465,7 @@ export class PlayerController {
       bypassDebounce?: boolean;
       allowCrossfade?: boolean;
       expectedNativeAdvanceCount?: number;
+      initialTrack?: Track;
     },
   ): Promise<boolean> {
     const expectedAdvance = internalOptions?.expectedNativeAdvanceCount;
@@ -492,6 +494,34 @@ export class PlayerController {
     this.lastPlayTrackId = videoId;
     this.lastPlayTrackTime = now;
 
+    const queuedTrack = playbackQueue?.find((item) => item.id === videoId)
+      ?? this.queue.all.find((item) => item.id === videoId);
+    const isDownloaded = isTrackDownloaded(videoId);
+    const offlineTrack = getOfflineTrack(videoId);
+    const knownTrack = queuedTrack
+      ?? internalOptions?.initialTrack
+      ?? offlineTrack
+      ?? this.warmedTrackMetadata.get(videoId);
+
+    const isPreloaded = this.audioEngine.hasPreloaded(videoId);
+    // Update the UI immediately on click with the known track metadata so the player bar
+    // and active row respond in the next frame rather than waiting for stop/IPC/network calls.
+    if (knownTrack) {
+      this.warmedTrackMetadata.set(videoId, knownTrack);
+      this.setState({
+        currentTrack: knownTrack,
+        status: isPreloaded ? "playing" : "loading",
+        error: null,
+        shuffleEnabled: this.shuffleEnabled,
+      });
+    } else {
+      this.setState({
+        status: isPreloaded ? "playing" : "loading",
+        error: null,
+        shuffleEnabled: this.shuffleEnabled,
+      });
+    }
+
     // Close out whatever was playing first: this is the funnel every track change goes
     // through, so it catches a natural end and a skip with the same one call.
     this.finishPlayReport();
@@ -510,7 +540,6 @@ export class PlayerController {
      * the very thing that makes the next track start instantly. When the track being asked for
      * is the one already cued, the transition in ensureTrackLoaded takes over the handover.
      */
-    const isPreloaded = this.audioEngine.hasPreloaded(videoId);
     if (!isPreloaded) {
       this.audioEngine.stop();
       this.audioEngine.silenceCompetingPlayback();
@@ -550,26 +579,7 @@ export class PlayerController {
           this.queue.shuffleRemaining(this.queue.queuedManually);
         }
       }
-      this.setState({
-        status: isPreloaded ? "playing" : "loading",
-        error: null,
-        shuffleEnabled: this.shuffleEnabled,
-      });
 
-      const queuedTrack = playbackQueue?.find((item) => item.id === videoId)
-        ?? this.queue.all.find((item) => item.id === videoId);
-      /*
-       * Metadata is a refresh, not a prerequisite.
-       *
-       * This used to await getTrack unconditionally for anything non-local, so with no
-       * network every play failed here — including downloaded songs whose audio was sitting
-       * on disk and whose title and artist were already in the offline manifest. Whenever a
-       * track is already known, a failed lookup falls back to what we have instead of
-       * abandoning playback.
-       */
-      const isDownloaded = isTrackDownloaded(videoId);
-      const offlineTrack = getOfflineTrack(videoId);
-      const knownTrack = queuedTrack ?? offlineTrack ?? this.warmedTrackMetadata.get(videoId);
       const mergeWithQueued = (fetched: Track): Track => (queuedTrack
         ? {
           ...fetched,
@@ -1277,7 +1287,7 @@ export class PlayerController {
    * connection, a truncated body, and whatever the next upstream change breaks.
    */
   private async recoverFromPrematureEnd(
-    endedSnapshot?: { positionSec: number; durationSec: number } | null,
+    endedSnapshot?: { positionSec: number; durationSec: number; streamFailed?: boolean } | null,
   ): Promise<boolean> {
     const track = this.state.currentTrack;
     if (!track) return false;
@@ -1290,12 +1300,14 @@ export class PlayerController {
     const ended = endedSnapshot ?? this.audioEngine.takeEndedPlayback();
     const duration = ended?.durationSec ?? this.audioEngine.getDuration();
     const position = ended?.positionSec ?? this.audioEngine.getCurrentTime();
+    const streamFailed = Boolean(ended?.streamFailed);
 
     if (!isPrematureEnd({
       durationSec: duration,
       positionSec: position,
       crossfadeSec: this.crossfadeSec,
       toleranceSec: PREMATURE_END_TOLERANCE_SEC,
+      streamFailed,
     })) {
       // A track that reached its end clears the marker: the next failure gets its own retry.
       this.prematureEndTrackId = null;
@@ -1311,6 +1323,7 @@ export class PlayerController {
         trackId: track.id,
         positionSec: Math.round(position),
         durationSec: Math.round(duration),
+        streamFailed,
       });
       this.prematureEndTrackId = null;
       return false;
@@ -1321,23 +1334,20 @@ export class PlayerController {
       trackId: track.id,
       positionSec: Math.round(position),
       durationSec: Math.round(duration),
+      streamFailed,
     });
 
     /*
-     * `playTrackById` clears `loadedTrackId` and `pendingSeekTime` itself, so the resume
-     * position has to be applied after it rather than staged before — staging it here is what
-     * the seek path does for a restored session, and it would be wiped on the way in.
-     *
-     * It also skips its own `stop()` when the track is still preloaded; by this point the
-     * exhausted deck has already been swapped in and is no longer the standby, so the engine
-     * is torn down properly and the reload resolves a fresh stream URL.
+     * Clear every cached copy of this track's URL (warmed, hover-warmed, active,
+     * sliding resolvedStreamBuffer, and DataSource streamUrlCache) before retrying so
+     * ensureTrackLoaded never replays the exact broken URL that just died.
      */
-    // The warmed slot holds the same signed URL that just died; keeping it would have the
-    // reload fetch the identical 403 and end early again.
-    this.discardWarmedStream(track.id);
-    this.dataSource.invalidateStreamUrl?.(track.id);
+    this.invalidateCachedTrackStream(track.id);
 
-    await this.playTrackById(track.id, undefined, undefined, undefined, undefined, { bypassDebounce: true });
+    await this.playTrackById(track.id, undefined, undefined, undefined, undefined, {
+      bypassDebounce: true,
+      initialTrack: track,
+    });
     if (position > 0 && this.loadedTrackId === track.id) {
       try {
         await this.seekTo(position);
@@ -1353,6 +1363,27 @@ export class PlayerController {
   /** Forgets a pre-resolved stream whose URL has proven dead, so the next load re-resolves. */
   private discardWarmedStream(trackId: string): void {
     if (this.warmedStream?.trackId === trackId) this.warmedStream = null;
+    if (this.hoverWarmedStream?.trackId === trackId) this.hoverWarmedStream = null;
+  }
+
+  /** Clears every cached stream entry for `trackId` so retries always fetch a fresh URL. */
+  private invalidateCachedTrackStream(trackId: string): void {
+    this.discardWarmedStream(trackId);
+    if (this.activeStreamData?.trackId === trackId) this.activeStreamData = null;
+    this.resolvedStreamBuffer.delete(trackId);
+    this.dataSource.invalidateStreamUrl?.(trackId);
+  }
+
+  /** Clears all cached stream URLs across the queue after long idle / sleep / network change. */
+  invalidateAllStreamCaches(): void {
+    this.warmedStream = null;
+    this.hoverWarmedStream = null;
+    this.activeStreamData = null;
+    this.resolvedStreamBuffer.clear();
+    this.warmFailedTracks.clear();
+    this.bufferResolveRunId += 1;
+    this.bufferResolveInFlight = false;
+    this.flushRustQueueSync(true);
   }
 
   markAudioRouteNeedsRefresh(): void {
@@ -1578,7 +1609,7 @@ export class PlayerController {
 
   private async handleTrackEnded(
     forceNaturalEnd = false,
-    endedSnapshot?: { positionSec: number; durationSec: number } | null,
+    endedSnapshot?: { positionSec: number; durationSec: number; streamFailed?: boolean } | null,
   ): Promise<void> {
     /*
      * `isTabActive` is intentionally NOT checked here.
@@ -1633,6 +1664,14 @@ export class PlayerController {
       expectedNativeAdvanceCount = await beginTransition(
         this.state.currentTrack?.id ?? null,
       ).catch(() => getLatestNativeAdvanceCount());
+      if (
+        expectedNativeAdvanceCount !== undefined &&
+        expectedNativeAdvanceCount > this.lastKnownNativeAdvanceCount
+      ) {
+        this.handlingTrackEnd = false;
+        await this.syncWithNativeBackgroundState();
+        return;
+      }
     }
 
     try {
@@ -2010,6 +2049,15 @@ export class PlayerController {
       return;
     }
 
+    if (
+      this.pendingSeekTime !== null &&
+      track.durationSec &&
+      track.durationSec > 10 &&
+      this.pendingSeekTime >= track.durationSec - 5
+    ) {
+      this.pendingSeekTime = null;
+    }
+
     if (this.loadedTrackId === track.id && this.audioEngine.isDeckLoaded(track.id)) {
       logInternalDebug("PlayerController.ensureTrackLoaded already loaded", {
         trackId: track.id,
@@ -2200,8 +2248,7 @@ export class PlayerController {
                 trackId: track.id,
                 wasWarmed: Boolean(validWarmed),
               });
-              this.resolvedStreamBuffer.delete(track.id);
-              this.dataSource.invalidateStreamUrl?.(track.id);
+              this.invalidateCachedTrackStream(track.id);
               audioData = await this.dataSource.getStreamData(track);
               if (requestId !== this.playTrackRequestId) return;
               if (
@@ -2664,8 +2711,12 @@ export class PlayerController {
    */
   handleTrackEndedViaBridge(): void {
     if (this.handlingTrackEnd) return;
+    const ended = this.audioEngine.takeEndedPlayback();
+    if (!ended && this.loadedTrackId === null) {
+      return;
+    }
     logInternalInfo("PlayerController.handleTrackEndedViaBridge executing");
-    void this.handleTrackEnded(true);
+    void this.handleTrackEnded(false, ended);
   }
 
   /**
@@ -2680,6 +2731,9 @@ export class PlayerController {
       const oldestKey = this.warmedTrackMetadata.keys().next().value;
       if (oldestKey) this.warmedTrackMetadata.delete(oldestKey);
     }
+    // On mobile touchscreens, touchStart fires on every scroll gesture; avoid saturating
+    // BotGuard/network with speculative stream resolves unless explicitly forced.
+    if (isMobileDevice && !options?.force) return;
     if (!this.dataSource.getStreamData) return;
     if (!options?.force && this.state.status === "loading") return;
     const failedAt = this.warmFailedTracks.get(track.id);
@@ -2985,7 +3039,7 @@ export class PlayerController {
     }, 150) as unknown as number;
   }
 
-  private flushRustQueueSync(): void {
+  private flushRustQueueSync(clearStaleSources = false): void {
     if (!this.isTabActive || !inTauriRuntime() || !usesRustAudioEngine()) return;
     const all = this.queue.all;
     const curIdx = this.queue.currentIndex >= 0 ? this.queue.currentIndex : 0;
@@ -2998,7 +3052,7 @@ export class PlayerController {
       artist: t.artist ?? "Unknown Artist",
       artworkUrl: t.artworkUrl ?? null,
       durationSec: t.durationSec ?? 0,
-      source: this.buildQueueTrackSource(t),
+      source: clearStaleSources ? null : this.buildQueueTrackSource(t),
     }));
     void syncBackgroundQueue({
       currentTrackId: this.state.currentTrack?.id ?? null,
@@ -3006,6 +3060,8 @@ export class PlayerController {
       repeatMode: this.playbackOrderMode,
       stopAfterTrackId: this.stopAfterTrack?.id ?? null,
       autoplayEnabled: this.autoplayEnabled,
+      clearStaleSources,
+      knownNativeAdvanceCount: this.lastKnownNativeAdvanceCount,
     }).catch(() => {});
   }
 
@@ -3189,9 +3245,14 @@ export class PlayerController {
       this.backgroundVideoAudioTrackId = null;
       this.pendingSeekTime = null;
       this.lastValidPlaybackPositionSec = sync.positionSec;
+      const effectiveDuration =
+        sync.durationSec > 0 ? sync.durationSec : track.durationSec || 0;
+      if (effectiveDuration > 0 && (!track.durationSec || track.durationSec <= 0)) {
+        track = { ...track, durationSec: effectiveDuration };
+      }
       this.audioEngine.adoptRustBackgroundTrack(
         track.id,
-        sync.durationSec || track.durationSec || 0,
+        effectiveDuration,
         sync.positionSec,
       );
 
@@ -3510,7 +3571,12 @@ export class PlayerController {
     if (this.externalClock && this.externalClock.trackId === this.state.currentTrack?.id) {
       return this.externalClock.getDuration() || this.state.currentTrack?.durationSec || 0;
     }
-    return this.audioEngine.getDuration();
+    const engineDur = this.audioEngine.getDuration();
+    if (Number.isFinite(engineDur) && engineDur > 0) {
+      return engineDur;
+    }
+    const trackDur = this.state.currentTrack?.durationSec;
+    return typeof trackDur === "number" && Number.isFinite(trackDur) && trackDur > 0 ? trackDur : 0;
   }
 
   getVolume(): number {

@@ -210,7 +210,11 @@ export function SearchResultsPage({
   const playTrack = useCallback(
     (track: Track) => {
       if (onPlayTrack) void onPlayTrack(track);
-      else void playerController.playTrackById(track.id);
+      else {
+        void playerController.playTrackById(track.id, undefined, true, false, undefined, {
+          initialTrack: track,
+        });
+      }
     },
     [onPlayTrack, playerController],
   );
@@ -295,7 +299,9 @@ export function SearchResultsPage({
             if (onPlayTrackRef.current) {
               void onPlayTrackRef.current(track);
             } else {
-              void playerControllerRef.current.playTrackById(track.id);
+              void playerControllerRef.current.playTrackById(track.id, undefined, true, false, undefined, {
+                initialTrack: track,
+              });
             }
             break;
           }

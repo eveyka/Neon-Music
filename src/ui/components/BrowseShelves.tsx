@@ -174,7 +174,9 @@ export const BrowseShelves = memo(function BrowseShelves({
   const { openPlaylistMenu, openAlbumMenu } = usePlaylistContextMenu();
 
   const playShelfTrack = (_shelfTracks: Track[], track: Track) => {
-    void playerController.playTrackById(track.id);
+    void playerController.playTrackById(track.id, undefined, true, false, undefined, {
+      initialTrack: track,
+    });
   };
 
   return (
@@ -202,7 +204,7 @@ export const BrowseShelves = memo(function BrowseShelves({
         const hasTracks = shelf.tracks.length > 0;
         const playAllTracks = () => {
           if (hasTracks) {
-            void playerController.playTrackById(shelf.tracks[0].id);
+            void playerController.playTrackById(shelf.tracks[0].id, shelf.tracks);
           }
         };
 

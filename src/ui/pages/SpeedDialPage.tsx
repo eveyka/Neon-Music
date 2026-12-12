@@ -69,7 +69,9 @@ export function SpeedDialPage({
   const handleItemClick = (entry: SpeedDialItem) => {
     switch (entry.kind) {
       case "track":
-        void playerController.playTrackById(entry.item.id);
+        void playerController.playTrackById(entry.item.id, undefined, true, false, undefined, {
+          initialTrack: entry.item,
+        });
         break;
       case "album":
         onOpenAlbum?.(entry.item);

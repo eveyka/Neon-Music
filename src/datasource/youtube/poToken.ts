@@ -161,6 +161,11 @@ export function warmPoToken(): void {
   });
 }
 
+export function invalidatePoTokenCache(): void {
+  cached = null;
+  lastWorkingMinter = null;
+}
+
 /**
  * Mints a PO token bound to `contentBinding` — a visitor ID for session tokens, a video ID for
  * per-content ones.
@@ -176,6 +181,7 @@ export async function mintPoToken(contentBinding: string): Promise<string | unde
       let entry = await getMinter();
       if (Date.now() >= entry.expiresAt) {
         cached = null;
+        lastWorkingMinter = null;
         entry = await getMinter();
       }
       return entry;

@@ -347,7 +347,9 @@ export function TrackContextMenuProvider({
   const startRadio = () => {
     if (!track) return;
     setMenuPosition(null);
-    void playerController.playTrackById(track.id);
+    void playerController.playTrackById(track.id, undefined, true, false, undefined, {
+      initialTrack: track,
+    });
   };
 
   const handleShare = async () => {

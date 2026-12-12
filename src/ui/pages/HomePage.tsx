@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CylinderCarousel } from "@/components/motion/cylinder-carousel";
 import { PlayActiveIcon, RefreshIcon } from "@/ui/icons";
 import { SpinnerSteps } from "@/components/motion/loader";
@@ -230,7 +230,7 @@ function isQuickPicksTitle(title: string): boolean {
   );
 }
 
-export function HomePage({
+export const HomePage = memo(function HomePage({
   tabId,
   playerController,
   libraryController,
@@ -997,7 +997,9 @@ export function HomePage({
     return suggestions.length > 0 ? suggestions : dailyDiscoverTracks;
   }, [suggestions, dailyDiscoverTracks]);
   const playTrack = useCallback((track: Track, _queue?: readonly Track[]) => {
-    return playerController.playTrackById(track.id);
+    return playerController.playTrackById(track.id, undefined, true, false, undefined, {
+      initialTrack: track,
+    });
   }, [playerController]);
   const warmSurpriseTrack = useCallback((track: Track) => {
     playerController.warmTrack(track, { force: true });
@@ -1492,4 +1494,4 @@ export function HomePage({
       )}
     </div>
   );
-}
+});

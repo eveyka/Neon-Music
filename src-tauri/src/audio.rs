@@ -57,6 +57,7 @@ struct PositionEvent {
 #[serde(rename_all = "camelCase")]
 struct EndedEvent {
     track_id: String,
+    stream_failed: bool,
 }
 
 /**
@@ -198,12 +199,14 @@ impl Seek for BufferReader {
  * have no such failure mode and pass `None`.
  */
 pub(crate) type DeckHealth = Arc<dyn Fn() -> bool + Send + Sync>;
+pub(crate) type DeckPromote = Arc<dyn Fn() + Send + Sync>;
 
 struct Deck {
     sink: Player,
     track_id: Option<String>,
     duration_sec: f64,
     health: Option<DeckHealth>,
+    on_promote: Option<DeckPromote>,
 }
 
 impl Deck {
@@ -212,6 +215,7 @@ impl Deck {
         self.track_id = None;
         self.duration_sec = 0.0;
         self.health = None;
+        self.on_promote = None;
     }
 
     /// False only when a probe exists and says the source is broken. No probe means healthy.
@@ -236,6 +240,7 @@ struct PendingStandby {
     source: BoxedSource,
     duration: f64,
     health: Option<DeckHealth>,
+    on_promote: Option<DeckPromote>,
     reply: Sender<Result<f64, String>>,
 }
 
@@ -250,6 +255,7 @@ pub(crate) enum Command {
         standby: bool,
         /// See `DeckHealth`. `None` for sources that cannot fail mid-playback.
         health: Option<DeckHealth>,
+        on_promote: Option<DeckPromote>,
         reply: Sender<Result<f64, String>>,
     },
     Play(Sender<Result<(), String>>),
@@ -291,6 +297,7 @@ pub(crate) enum Command {
     /// first one finished.
     DropActive,
     QueryPosition(Sender<f64>),
+    QueryDuration(Sender<f64>),
 }
 
 /// The handle held as Tauri state. Cheap to clone, trivially `Send + Sync`.
@@ -742,12 +749,14 @@ fn run(
             track_id: None,
             duration_sec: 0.0,
             health: None,
+            on_promote: None,
         },
         Deck {
             sink: Player::connect_new(stream.mixer()),
             track_id: None,
             duration_sec: 0.0,
             health: None,
+            on_promote: None,
         },
     ];
     for deck in &decks {
@@ -767,6 +776,7 @@ fn run(
         pending_standby: None,
         last_pos_ms: 0,
         stalled_ticks: 0,
+        last_stall_recovery_at: None,
     };
 
     if ready.send(Ok(())).is_err() {
@@ -813,6 +823,7 @@ struct Engine {
     pending_standby: Option<PendingStandby>,
     last_pos_ms: u64,
     stalled_ticks: u16,
+    last_stall_recovery_at: Option<Instant>,
 }
 
 impl Engine {
@@ -847,12 +858,14 @@ impl Engine {
                 track_id: None,
                 duration_sec: 0.0,
                 health: None,
+                on_promote: None,
             },
             Deck {
                 sink: Player::connect_new(stream.mixer()),
                 track_id: None,
                 duration_sec: 0.0,
                 health: None,
+                on_promote: None,
             },
         ];
         for deck in &decks {
@@ -878,6 +891,7 @@ impl Engine {
             deck.track_id = Some(pending.track_id);
             deck.duration_sec = pending.duration;
             deck.health = pending.health;
+            deck.on_promote = pending.on_promote;
             let _ = pending.reply.send(Ok(pending.duration));
         }
     }
@@ -892,6 +906,7 @@ impl Engine {
                 decoded_duration_sec,
                 standby,
                 health,
+                on_promote,
                 reply,
             } => {
                 if let Err(error) = self.ensure_stream() {
@@ -915,6 +930,7 @@ impl Engine {
                         source,
                         duration,
                         health,
+                        on_promote,
                         reply,
                     });
                     return false;
@@ -944,9 +960,12 @@ impl Engine {
                 deck.track_id = Some(track_id);
                 deck.duration_sec = duration;
                 deck.health = health;
+                deck.on_promote = on_promote;
 
                 if !standby {
                     self.playing = false;
+                    self.stalled_ticks = 0;
+                    self.last_pos_ms = 0;
                 }
                 let _ = reply.send(Ok(duration));
             }
@@ -977,6 +996,7 @@ impl Engine {
                     self.decks[fade.outgoing].sink.play();
                 }
                 self.playing = true;
+                self.stalled_ticks = 0;
                 let _ = reply.send(Ok(()));
             }
             Command::Pause => {
@@ -999,6 +1019,7 @@ impl Engine {
             }
             Command::Seek { seconds, reply } => {
                 let target = Duration::from_secs_f64(seconds.max(0.0));
+                self.stalled_ticks = 0;
                 let result = self.decks[self.active].sink.try_seek(target).map_err(|error| {
                     eprintln!("[internal][tauri][warn] native audio seek failed: {error}");
                     format!("native audio seek failed: {error}")
@@ -1048,10 +1069,15 @@ impl Engine {
                 }
 
                 self.cancel_fade();
+                if let Some(promote) = self.decks[standby].on_promote.take() {
+                    promote();
+                }
                 let target = self.output_volume();
                 let outgoing = self.active;
                 self.active = standby;
                 self.playing = true;
+                self.stalled_ticks = 0;
+                self.last_pos_ms = 0;
 
                 if fade_ms == 0 {
                     // Instant background/gapless handover: never start at 0.0 volume so a throttled
@@ -1118,6 +1144,14 @@ impl Engine {
                 };
                 let _ = reply.send(pos);
             }
+            Command::QueryDuration(reply) => {
+                let dur = if self.decks[self.active].track_id.is_some() {
+                    self.decks[self.active].duration_sec
+                } else {
+                    0.0
+                };
+                let _ = reply.send(dur);
+            }
             Command::SetOutputDevice { id, reply } => {
                 // Cancel any in-progress crossfade
                 self.clear_pending_standby();
@@ -1138,12 +1172,14 @@ impl Engine {
                                 track_id: None,
                                 duration_sec: 0.0,
                                 health: None,
+                                on_promote: None,
                             },
                             Deck {
                                 sink: Player::connect_new(stream.mixer()),
                                 track_id: None,
                                 duration_sec: 0.0,
                                 health: None,
+                                on_promote: None,
                             },
                         ];
                         for deck in &decks {
@@ -1152,6 +1188,8 @@ impl Engine {
                         self._stream = Some(stream);
                         self.decks = decks;
                         self.active = 0;
+                        self.stalled_ticks = 0;
+                        self.last_pos_ms = 0;
                         let _ = reply.send(Ok(()));
                     }
                     Err(error) => {
@@ -1164,12 +1202,14 @@ impl Engine {
                                         track_id: None,
                                         duration_sec: 0.0,
                                         health: None,
+                                        on_promote: None,
                                     },
                                     Deck {
                                         sink: Player::connect_new(fallback_stream.mixer()),
                                         track_id: None,
                                         duration_sec: 0.0,
                                         health: None,
+                                        on_promote: None,
                                     },
                                 ];
                                 for deck in &decks {
@@ -1247,20 +1287,21 @@ impl Engine {
         if self.playing && self.fade.is_none() && self.decks[index].sink.empty() {
             let pos_sec = self.decks[index].sink.get_pos().as_secs_f64();
             let duration_sec = self.decks[index].duration_sec;
+            let stream_failed = !self.decks[index].is_healthy();
             self.decks[index].clear();
             self.playing = false;
             self.stalled_ticks = 0;
             self.last_pos_ms = 0;
-            let _ = self.app.emit("native-audio-ended", EndedEvent { track_id: track_id.clone() });
-            #[cfg(target_os = "android")]
-            if crate::background_queue::is_android_app_in_foreground() {
-                notify_android_media_command("trackEnded");
-            }
+            let _ = self.app.emit(
+                "native-audio-ended",
+                EndedEvent { track_id: track_id.clone(), stream_failed },
+            );
             crate::background_queue::on_native_track_ended(
                 self.app.clone(),
                 track_id,
                 pos_sec,
                 duration_sec,
+                stream_failed,
             );
             return;
         }
@@ -1288,28 +1329,36 @@ impl Engine {
         if pos_ms != self.last_pos_ms {
             self.last_pos_ms = pos_ms;
             self.stalled_ticks = 0;
-        } else if self.fade.is_none() {
+        } else if self.fade.is_none() && pos_ms > 0 && self.decks[index].is_healthy() && !self.decks[index].sink.empty() {
             self.stalled_ticks = self.stalled_ticks.saturating_add(1);
             #[cfg(target_os = "android")]
-            if self.stalled_ticks >= 8 {
+            if self.stalled_ticks >= 24 {
                 self.stalled_ticks = 0;
-                eprintln!(
-                    "[internal][tauri][warn] native_audio stalled in background track_id={} pos_ms={}, refreshing output device",
-                    track_id, pos_ms
-                );
-                if crate::background_queue::is_android_app_in_foreground() {
-                    notify_android_media_command("audioDeviceChanged");
-                } else {
-                    let app_clone = self.app.clone();
-                    tauri::async_runtime::spawn(async move {
-                        crate::background_queue::handle_native_media_command(
-                            &app_clone,
-                            "audioDeviceChanged",
-                        )
-                        .await;
-                    });
+                let cooldown_ok = self
+                    .last_stall_recovery_at
+                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(20));
+                if cooldown_ok {
+                    self.last_stall_recovery_at = Some(Instant::now());
+                    eprintln!(
+                        "[internal][tauri][warn] native_audio stalled track_id={} pos_ms={}, refreshing output device",
+                        track_id, pos_ms
+                    );
+                    if crate::background_queue::is_android_app_in_foreground() {
+                        notify_android_media_command("audioDeviceChanged");
+                    } else {
+                        let app_clone = self.app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            crate::background_queue::handle_native_media_command(
+                                &app_clone,
+                                "audioDeviceChanged",
+                            )
+                            .await;
+                        });
+                    }
                 }
             }
+        } else {
+            self.stalled_ticks = 0;
         }
         let _ = self.app.emit(
             "native-audio-position",

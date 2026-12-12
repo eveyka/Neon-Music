@@ -72,7 +72,7 @@ class MainActivity : TauriActivity() {
                 return
             }
             pumpBackgroundWebView()
-            backgroundKeepaliveHandler.postDelayed(this, 2000L)
+            backgroundKeepaliveHandler.postDelayed(this, 8000L)
         }
     }
 
@@ -407,7 +407,8 @@ class MainActivity : TauriActivity() {
                 command == "playPause" ||
                 command == "audioDeviceChanged" ||
                 command == "outputDeviceChanged" ||
-                command.startsWith("seekTo:")
+                command.startsWith("seekTo:") ||
+                command.startsWith("resumeFromCall:")
 
         // While backgrounded / screen-off, Rust's BackgroundQueueManager owns the active
         // track and queue natively — execute directly on a serialized native worker thread
@@ -719,8 +720,14 @@ class MainActivity : TauriActivity() {
         runOnUiThread {
             try {
                 val cookieManager = android.webkit.CookieManager.getInstance()
-                cookieManager.removeAllCookies(null)
+                cookieManager.removeSessionCookies(null)
+                cookieManager.removeAllCookies {
+                    try {
+                        cookieManager.flush()
+                    } catch (_: Throwable) {}
+                }
                 cookieManager.flush()
+                android.webkit.WebStorage.getInstance().deleteAllData()
             } catch (e: Exception) {
                 e.printStackTrace()
             }
@@ -807,7 +814,29 @@ class MainActivity : TauriActivity() {
             cookieManager.setAcceptThirdPartyCookies(loginWebView, true)
 
             var signedIn = false
+            var handledCallback = false
             var pageFinishedOnMusic = false
+            var firstMusicHostSeenAtMs = 0L
+
+            fun dispatchSignInCookie(fullCookieHeader: String) {
+                if (handledCallback) return
+                handledCallback = true
+                val quoted = org.json.JSONObject.quote(fullCookieHeader)
+                runOnUiThread {
+                    val wv = resolveWebView()
+                    wv?.let {
+                        it.onResume()
+                        it.resumeTimers()
+                        it.evaluateJavascript(
+                            "if (window.__neno_on_google_signin) { window.__neno_on_google_signin($quoted); } else if (window.__zuno_on_google_signin) { window.__zuno_on_google_signin($quoted); }",
+                            null
+                        )
+                    }
+                    try {
+                        if (dialog.isShowing) dialog.dismiss()
+                    } catch (_: Throwable) {}
+                }
+            }
 
             fun checkCookies(url: String?, isPageFinished: Boolean) {
                 if (signedIn) return
@@ -818,6 +847,11 @@ class MainActivity : TauriActivity() {
 
                 // Must actually be on music.youtube.com (not accounts.google.com with continue= param)
                 if (host != "music.youtube.com") return
+
+                val nowMs = android.os.SystemClock.elapsedRealtime()
+                if (firstMusicHostSeenAtMs == 0L) {
+                    firstMusicHostSeenAtMs = nowMs
+                }
 
                 cookieManager.flush()
                 // Only inspect YouTube domains, NEVER accounts.google.com (which has mismatched SAPISID)
@@ -848,22 +882,42 @@ class MainActivity : TauriActivity() {
                     mergedCookies.containsKey("__Secure-1PSID") ||
                     mergedCookies.containsKey("__Secure-3PSID")
 
-                val hasAuth = hasSapisid && (hasSession || isPageFinished)
+                // Wait for music.youtube.com page load (or 3s after reaching music.youtube.com) so
+                // Set-Cookie headers for __Secure-3PAPISID / SIDCC finish flushing on the 1st attempt.
+                val settledOnMusic = isPageFinished || (nowMs - firstMusicHostSeenAtMs >= 3000L)
+                val hasAuth = hasSapisid && hasSession && settledOnMusic
 
                 if (hasAuth) {
                     signedIn = true
                     titleView.text = "Signed in! Loading library..."
                     cookieManager.flush()
                     val fullCookieHeader = mergedCookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
-                    val quoted = org.json.JSONObject.quote(fullCookieHeader)
 
                     // Small delay to ensure all session cookie writes are fully flushed before closing
                     loginWebView.postDelayed({
-                        targetWebView?.post {
-                            targetWebView?.evaluateJavascript("if (window.__neno_on_google_signin) { window.__neno_on_google_signin($quoted); } else if (window.__zuno_on_google_signin) { window.__zuno_on_google_signin($quoted); }", null)
+                        // Re-read once more after flush settle to include any late Set-Cookie writes
+                        cookieManager.flush()
+                        val finalCookies = LinkedHashMap<String, String>(mergedCookies)
+                        for (u in urls) {
+                            val raw = cookieManager.getCookie(u) ?: continue
+                            for (part in raw.split(";")) {
+                                val trimmed = part.trim()
+                                if (trimmed.isEmpty()) continue
+                                val eqIdx = trimmed.indexOf('=')
+                                if (eqIdx > 0) {
+                                    val key = trimmed.substring(0, eqIdx).trim()
+                                    val value = trimmed.substring(eqIdx + 1).trim()
+                                    finalCookies[key] = value
+                                }
+                            }
                         }
-                        dialog.dismiss()
-                    }, 600)
+                        val finalHeader = if (finalCookies.isNotEmpty()) {
+                            finalCookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
+                        } else {
+                            fullCookieHeader
+                        }
+                        dispatchSignInCookie(finalHeader)
+                    }, 700)
                 }
             }
 
@@ -905,31 +959,40 @@ class MainActivity : TauriActivity() {
                 }
             }
 
-            dialog.setOnDismissListener {
-                if (currentSignInDialog == dialog) {
-                    currentSignInDialog = null
-                }
-                if (!signedIn) {
-                    targetWebView?.evaluateJavascript("if (window.__neno_on_google_signin_cancelled) { window.__neno_on_google_signin_cancelled(); } else if (window.__zuno_on_google_signin_cancelled) { window.__zuno_on_google_signin_cancelled(); }", null)
-                }
-            }
-
             // Periodic cookie poll while dialog is visible
             val pollRunnable = object : Runnable {
                 override fun run() {
                     if (!signedIn && dialog.isShowing) {
                         checkCookies(loginWebView.url, pageFinishedOnMusic)
-                        loginWebView.postDelayed(this, 1000)
+                        loginWebView.postDelayed(this, 600)
                     }
                 }
             }
-            loginWebView.postDelayed(pollRunnable, 1000)
+            loginWebView.postDelayed(pollRunnable, 600)
+
+            dialog.setOnDismissListener {
+                loginWebView.removeCallbacks(pollRunnable)
+                if (currentSignInDialog == dialog) {
+                    currentSignInDialog = null
+                }
+                if (!signedIn && !handledCallback) {
+                    handledCallback = true
+                    val wv = resolveWebView()
+                    wv?.post {
+                        wv.evaluateJavascript(
+                            "if (window.__neno_on_google_signin_cancelled) { window.__neno_on_google_signin_cancelled(); } else if (window.__zuno_on_google_signin_cancelled) { window.__zuno_on_google_signin_cancelled(); }",
+                            null
+                        )
+                    }
+                }
+            }
 
             rootLayout.addView(loginWebView)
             dialog.setContentView(rootLayout)
             dialog.show()
 
             // Start fresh without stale cookies so Google always prompts cleanly
+            cookieManager.removeSessionCookies(null)
             cookieManager.removeAllCookies {
                 cookieManager.flush()
                 runOnUiThread {

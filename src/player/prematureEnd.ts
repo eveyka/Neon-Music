@@ -15,12 +15,20 @@ export function isPrematureEnd({
   positionSec,
   crossfadeSec,
   toleranceSec,
+  streamFailed = false,
 }: {
   durationSec: number;
   positionSec: number;
   crossfadeSec: number;
   toleranceSec: number;
+  streamFailed?: boolean;
 }): boolean {
+  /*
+   * If the underlying stream buffer reported a download failure (e.g. HTTP 403 on chunk 1 or
+   * network drop), the track ended prematurely even when the container omitted a duration.
+   */
+  if (streamFailed) return true;
+
   /*
    * An unknown or nonsense duration is not evidence of failure.
    *

@@ -445,7 +445,7 @@ export const TrackRow = memo(function TrackRow({
       className={cn(
         "group/row relative flex w-full cursor-pointer items-center gap-2.5 sm:gap-3 px-3 py-2 sm:px-3.5 sm:py-2.5 text-left rounded-xl sm:rounded-2xl [content-visibility:auto] [contain-intrinsic-size:auto_58px]",
         "border transition-all duration-150 ease-out active:scale-[0.985] active:brightness-105 focus-visible:outline-none focus-visible:ring-2",
-        "focus-visible:ring-inset focus-visible:ring-ring select-none transform-gpu will-change-transform shadow-xs",
+        "focus-visible:ring-inset focus-visible:ring-ring select-none shadow-xs",
         isCurrent
           ? "bg-primary/[0.10] border-primary/35 shadow-[0_4px_16px_rgba(255,40,70,0.12)] ring-1 ring-primary/20"
           : isSelected

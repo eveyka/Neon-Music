@@ -2554,24 +2554,32 @@ fn build_login_window_with_label(
 /// slot came from a pre-multi-account install, and clearing it out from under a *different*
 /// stored account would be exactly the cross-contamination this design exists to prevent.
 fn remove_login_partition(app: &tauri::AppHandle, slot_id: &str) {
-    if slot_id == LEGACY_ACCOUNT_SLOT_ID {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (app, slot_id);
         return;
     }
-    let cleanup_label = format!("youtube-login-cleanup-{slot_id}");
-    let Ok(window) = build_login_window_with_label(
-        app,
-        &cleanup_label,
-        false,
-        Arc::new(AtomicBool::new(false)),
-        slot_id,
-    ) else {
-        return;
-    };
-    let _ = window.clear_all_browsing_data();
-    // The clear is asynchronous underneath and reports through a handler nobody waits on;
-    // closing the webview out from under it can leave the partition half-cleared.
-    thread::sleep(Duration::from_millis(750));
-    let _ = window.close();
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        if slot_id == LEGACY_ACCOUNT_SLOT_ID {
+            return;
+        }
+        let cleanup_label = format!("youtube-login-cleanup-{slot_id}");
+        let Ok(window) = build_login_window_with_label(
+            app,
+            &cleanup_label,
+            false,
+            Arc::new(AtomicBool::new(false)),
+            slot_id,
+        ) else {
+            return;
+        };
+        let _ = window.clear_all_browsing_data();
+        // The clear is asynchronous underneath and reports through a handler nobody waits on;
+        // closing the webview out from under it can leave the partition half-cleared.
+        thread::sleep(Duration::from_millis(750));
+        let _ = window.close();
+    }
 }
 
 /// The session cookie as the login webview currently holds it, if it holds one at all.
@@ -2861,8 +2869,40 @@ async fn delete_youtube_music_cookie(
     app: tauri::AppHandle,
     jar: tauri::State<'_, YoutubeCookieJar>,
     account_lock: tauri::State<'_, AccountStoreLock>,
+    clear_all: Option<bool>,
 ) -> Result<Option<String>, CommandError> {
-    eprintln!("[internal][tauri][info] delete_youtube_music_cookie start");
+    let clear_all = clear_all.unwrap_or(false);
+    eprintln!("[internal][tauri][info] delete_youtube_music_cookie start clear_all={clear_all}");
+    if clear_all {
+        let removed_slots = {
+            let _guard = account_lock.0.lock().map_err(|_| CommandError {
+                message: "account store lock unavailable".to_string(),
+            })?;
+            let mut store = load_account_store(&app)?;
+            let slots = store
+                .accounts
+                .iter()
+                .map(|account| account.slot_id.clone())
+                .collect::<Vec<_>>();
+            store.accounts.clear();
+            store.active_slot_id = None;
+            save_account_store(&app, &store)?;
+            slots
+        };
+        delete_legacy_youtube_credentials();
+        for slot_id in &removed_slots {
+            remove_login_partition(&app, slot_id);
+        }
+        if let Ok(mut state) = jar.0.lock() {
+            state.cookie = None;
+            state.persisted_at = None;
+        }
+        eprintln!(
+            "[internal][tauri][info] delete_youtube_music_cookie cleared_all_slots count={}",
+            removed_slots.len()
+        );
+        return Ok(None);
+    }
     let active_slot_id = {
         let _guard = account_lock.0.lock().map_err(|_| CommandError {
             message: "account store lock unavailable".to_string(),
@@ -3012,6 +3052,10 @@ impl MediaBuffer {
 pub(crate) struct MediaBufferHandle {
     inner: Mutex<MediaBuffer>,
     notify: std::sync::Condvar,
+    /// Non-zero once a standby deck is promoted to active via `Command::Transition`.
+    /// Holds the active-slot (`LOAD_GENERATION[0]`) generation so subsequent standby prewarms
+    /// bumping `LOAD_GENERATION[1]` never kill the newly-active track's in-flight download.
+    promoted_active_gen: AtomicU64,
 }
 
 impl MediaBufferHandle {
@@ -3019,7 +3063,17 @@ impl MediaBufferHandle {
         Arc::new(Self {
             inner: Mutex::new(buffer),
             notify: std::sync::Condvar::new(),
+            promoted_active_gen: AtomicU64::new(0),
         })
+    }
+
+    pub(crate) fn promote_to_active(&self) {
+        let active_gen = LOAD_GENERATION[0].fetch_add(1, Ordering::SeqCst) + 1;
+        self.promoted_active_gen.store(active_gen, Ordering::SeqCst);
+    }
+
+    pub(crate) fn promoted_active_gen(&self) -> u64 {
+        self.promoted_active_gen.load(Ordering::SeqCst)
     }
 
     pub(crate) fn lock(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, MediaBuffer>> {
@@ -3815,6 +3869,16 @@ fn load_superseded(slot: Option<(usize, u64)>) -> bool {
     }
 }
 
+/// Checks whether a `fill_media_buffer` task has been superseded, respecting standby->active
+/// deck promotion so prewarming the next track never aborts the currently playing track's fill.
+fn fill_superseded(slot: Option<(usize, u64)>, buffer: &MediaBufferHandle) -> bool {
+    let promoted = buffer.promoted_active_gen();
+    if promoted != 0 {
+        return LOAD_GENERATION[0].load(Ordering::SeqCst) != promoted;
+    }
+    load_superseded(slot)
+}
+
 /**
  * Smallest total worth splitting, and the floor on a range.
  *
@@ -4592,11 +4656,12 @@ async fn fill_media_buffer(
 
     // The wait for the permit above is where a superseded fill most likely spent its time —
     // recheck now, before spending a request on a track that moved on while this was queued.
-    if load_superseded(slot) {
+    if fill_superseded(slot, &buffer) {
         eprintln!(
             "[internal][tauri][info] fill_media_buffer superseded before start track_id={}",
             track_id
         );
+        fail(&buffer);
         return;
     }
 
@@ -4614,11 +4679,12 @@ async fn fill_media_buffer(
     };
 
     for (index, (start, end)) in ranges.into_iter().enumerate() {
-        if buffer.lock().map(|guard| guard.failed).unwrap_or(true) || load_superseded(slot) {
+        if buffer.lock().map(|guard| guard.failed).unwrap_or(true) || fill_superseded(slot, &buffer) {
             eprintln!(
                 "[internal][tauri][info] fill_media_buffer abandoned track_id={}",
                 track_id
             );
+            fail(&buffer);
             return;
         }
 
@@ -4629,7 +4695,8 @@ async fn fill_media_buffer(
         let mut success = false;
 
         for attempt in 0..PLAYBACK_RANGE_ATTEMPTS {
-            if load_superseded(slot) {
+            if fill_superseded(slot, &buffer) {
+                fail(&buffer);
                 return;
             }
             if attempt > 0 {
@@ -4650,7 +4717,8 @@ async fn fill_media_buffer(
                     let mut stream_succeeded = false;
                     let mut received_chunk_bytes = 0usize;
                     loop {
-                        if load_superseded(slot) || buffer.lock().map(|g| g.failed).unwrap_or(true) {
+                        if fill_superseded(slot, &buffer) || buffer.lock().map(|g| g.failed).unwrap_or(true) {
+                            fail(&buffer);
                             return;
                         }
                         match tokio::time::timeout(Duration::from_secs(15), response.chunk()).await {
@@ -4727,7 +4795,8 @@ async fn fill_media_buffer(
         }
 
         if !success {
-            if buffer.lock().map(|guard| guard.failed).unwrap_or(true) || load_superseded(slot) {
+            if buffer.lock().map(|guard| guard.failed).unwrap_or(true) || fill_superseded(slot, &buffer) {
+                fail(&buffer);
                 return;
             }
             eprintln!(
@@ -5027,6 +5096,10 @@ pub(crate) async fn native_audio_load_internal(
      * Offline and local files pass `None`: their bytes are already on disk, so there is no
      * fill to fail.
      */
+    let on_promote: Option<audio::DeckPromote> = buffer.as_ref().map(|buffer| {
+        let buf = Arc::clone(buffer);
+        Arc::new(move || buf.promote_to_active()) as audio::DeckPromote
+    });
     let health: Option<audio::DeckHealth> = buffer.map(|buffer| {
         Arc::new(move || buffer.lock().map(|guard| !guard.failed).unwrap_or(false))
             as audio::DeckHealth
@@ -5039,6 +5112,7 @@ pub(crate) async fn native_audio_load_internal(
         decoded_duration_sec: decoded_duration,
         standby: standby.unwrap_or(false),
         health,
+        on_promote,
         reply,
     })
     .map_err(cache_error)?
@@ -5212,7 +5286,10 @@ fn native_audio_transition(
     })
     .map_err(cache_error)?;
     if swapped {
-        queue.on_js_load_or_transition(&tid, 0.0, true);
+        let active_dur = audio::request(&state, audio::Command::QueryDuration)
+            .unwrap_or(0.0)
+            .max(0.0);
+        queue.on_js_load_or_transition(&tid, active_dur, true);
     }
     Ok(swapped)
 }
@@ -5543,6 +5620,9 @@ pub(crate) async fn resolve_direct_youtube_next_tracks(
         .post("https://music.youtube.com/youtubei/v1/next?prettyPrint=false")
         .timeout(Duration::from_secs(12))
         .header("Content-Type", "application/json")
+        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36")
+        .header("X-YouTube-Client-Name", "67")
+        .header("X-YouTube-Client-Version", "1.20250506.00.00")
         .header("Origin", "https://music.youtube.com")
         .header("Referer", "https://music.youtube.com/")
         .body(body_str)

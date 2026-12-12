@@ -88,7 +88,9 @@ export const SpeedDialSection = memo(function SpeedDialSection({
     lastItemClickTimeRef.current = now;
     switch (speedDialItem.kind) {
       case "track":
-        void playerController.playTrackById(speedDialItem.item.id);
+        void playerController.playTrackById(speedDialItem.item.id, undefined, true, false, undefined, {
+          initialTrack: speedDialItem.item,
+        });
         break;
       case "album":
         onOpenAlbum?.(speedDialItem.item);

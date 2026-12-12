@@ -64,7 +64,7 @@ export const CommunityPlaylistCard = memo(function CommunityPlaylistCard({
   const handlePlayPlaylist = (e: React.MouseEvent) => {
     e.stopPropagation();
     if (tracks && tracks.length > 0) {
-      void playerController.playTrackById(tracks[0].id);
+      void playerController.playTrackById(tracks[0].id, tracks);
     } else {
       onOpenPlaylist(playlist);
     }
@@ -72,7 +72,9 @@ export const CommunityPlaylistCard = memo(function CommunityPlaylistCard({
 
   const handlePlayTrack = (track: Track, e: React.MouseEvent) => {
     e.stopPropagation();
-    void playerController.playTrackById(track.id);
+    void playerController.playTrackById(track.id, tracks ?? undefined, true, false, undefined, {
+      initialTrack: track,
+    });
   };
 
   const subtitle = [

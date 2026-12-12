@@ -147,15 +147,31 @@ function syncServicePosition(positionSec: number): void {
  * media session even when the WebView UI is not actively rendering.
  */
 let lastSyncedDurationSec = 0;
+let lastPushedBridgeKey = "";
+let lastPushedBridgeAt = 0;
 
 export function syncAndroidMediaBridgeState(): void {
   if (!isAndroidEnvironment()) return;
+
+  // When backgrounded, Rust's BackgroundQueueManager owns native track advances and updates
+  // MediaPlaybackService directly via JNI. Avoid overwriting it with stale WebView JS state.
+  const bridge = getAndroidBridge();
+  if (typeof bridge?.isAppInForeground === "function") {
+    try {
+      if (!bridge.isAppInForeground()) {
+        return;
+      }
+    } catch {
+      // ignore
+    }
+  }
 
   const state = getPlayerState();
   const currentTrack = state.currentTrack;
 
   if (!currentTrack) {
     lastSyncedDurationSec = 0;
+    lastPushedBridgeKey = "";
     void stopService();
     return;
   }
@@ -173,9 +189,19 @@ export function syncAndroidMediaBridgeState(): void {
     ? (getArtworkUrlCandidates(currentTrack.artworkUrl, 1200)[0] ?? currentTrack.artworkUrl)
     : null;
 
+  const title = currentTrack.title ?? "Unknown Track";
+  const artist = currentTrack.artist ?? "Unknown Artist";
+  const dedupeKey = `${currentTrack.id}|${title}|${artist}|${isPlaying}|${state.status}|${duration}|${hdArtworkUrl ?? ""}`;
+  const now = Date.now();
+  if (dedupeKey === lastPushedBridgeKey && now - lastPushedBridgeAt < 500) {
+    return;
+  }
+  lastPushedBridgeKey = dedupeKey;
+  lastPushedBridgeAt = now;
+
   void updateService(
-    currentTrack.title ?? "Unknown Track",
-    currentTrack.artist ?? "Unknown Artist",
+    title,
+    artist,
     isPlaying,
     hdArtworkUrl,
     duration,
@@ -212,6 +238,14 @@ export function useAndroidMediaBridge(): void {
     if (!isAndroidEnvironment() || state.status !== "playing" || !state.currentTrack) return;
 
     const syncTick = () => {
+      const bridge = getAndroidBridge();
+      if (typeof bridge?.isAppInForeground === "function") {
+        try {
+          if (!bridge.isAppInForeground()) return;
+        } catch {
+          // ignore
+        }
+      }
       const current = getPlayerState().currentTrack;
       if (!current) return;
       const rawDur = playerController.getDuration();

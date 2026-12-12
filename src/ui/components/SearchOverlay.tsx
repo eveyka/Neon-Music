@@ -27,6 +27,8 @@ import { useIsMobile } from "../hooks/useIsMobile";
 
 const RECENT_SEARCHES_KEY = "yt-music-dock:recent-searches-v2";
 const MAX_RECENT_SEARCHES = 20;
+const HISTORY_SYNC_COOLDOWN_MS = 2 * 60 * 1000;
+let lastHistorySyncAt = 0;
 
 export interface RecentSearchEntry {
   id: string;
@@ -210,41 +212,48 @@ export function SearchOverlay({
   const [voiceStatus, setVoiceStatus] = useState<"idle" | "listening" | "denied" | "unsupported">("idle");
   const [isSoundModalOpen, setIsSoundModalOpen] = useState(false);
 
-  // Sync recent searches from remote YouTube Music account if available
+  // Sync recent searches from remote YouTube Music account in background after UI settles
   useEffect(() => {
     if (!isOpen) return;
+    const now = Date.now();
+    if (now - lastHistorySyncAt < HISTORY_SYNC_COOLDOWN_MS) return;
     let isCurrent = true;
 
-    void searchController.getSearchHistory?.().then((remoteQueries) => {
-      if (!isCurrent || !remoteQueries || remoteQueries.length === 0) return;
-      setRecentSearches((prev) => {
-        const existingQueries = new Set(prev.map((item) => item.query.trim().toLowerCase()));
-        const additions: RecentSearchEntry[] = [];
-        for (const queryStr of remoteQueries) {
-          const trimmed = queryStr.trim();
-          if (trimmed && !existingQueries.has(trimmed.toLowerCase())) {
-            existingQueries.add(trimmed.toLowerCase());
-            additions.push({
-              id: `ytm-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-              type: "query",
-              query: trimmed,
-              timestamp: Date.now(),
-            });
+    const timerId = window.setTimeout(() => {
+      if (!isCurrent) return;
+      lastHistorySyncAt = Date.now();
+      void searchController.getSearchHistory?.().then((remoteQueries) => {
+        if (!isCurrent || !remoteQueries || remoteQueries.length === 0) return;
+        setRecentSearches((prev) => {
+          const existingQueries = new Set(prev.map((item) => item.query.trim().toLowerCase()));
+          const additions: RecentSearchEntry[] = [];
+          for (const queryStr of remoteQueries) {
+            const trimmed = queryStr.trim();
+            if (trimmed && !existingQueries.has(trimmed.toLowerCase())) {
+              existingQueries.add(trimmed.toLowerCase());
+              additions.push({
+                id: `ytm-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                type: "query",
+                query: trimmed,
+                timestamp: Date.now(),
+              });
+            }
           }
-        }
-        if (additions.length === 0) return prev;
-        const updated = [...prev, ...additions].slice(0, MAX_RECENT_SEARCHES);
-        try {
-          localStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify(updated));
-        } catch {
-          // ignore
-        }
-        return updated;
+          if (additions.length === 0) return prev;
+          const updated = [...prev, ...additions].slice(0, MAX_RECENT_SEARCHES);
+          try {
+            localStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify(updated));
+          } catch {
+            // ignore
+          }
+          return updated;
+        });
       });
-    });
+    }, 120);
 
     return () => {
       isCurrent = false;
+      window.clearTimeout(timerId);
     };
   }, [isOpen, searchController]);
 
@@ -705,10 +714,10 @@ export function SearchOverlay({
       {isOpen && (
     <motion.div
       key="search-overlay"
-      initial={{ opacity: 0 }}
+      initial={isMobile ? { opacity: 0.92 } : { opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
-      transition={{ duration: 0.18, ease: "easeOut" }}
+      transition={{ duration: isMobile ? 0.08 : 0.14, ease: "easeOut" }}
       className={cn(
         "fixed inset-0 z-30 flex flex-col bg-black text-foreground select-none overflow-hidden",
         !isMobile && "md:z-[70] md:bg-black/90 md:backdrop-blur-xl md:justify-start md:pt-6",
@@ -718,10 +727,10 @@ export function SearchOverlay({
       aria-label="Search"
     >
       <motion.div
-        initial={{ y: isMobile ? 24 : 12, opacity: 0 }}
+        initial={isMobile ? false : { y: 12, opacity: 0 }}
         animate={{ y: 0, opacity: 1 }}
-        exit={{ y: isMobile ? 24 : 8, opacity: 0 }}
-        transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+        exit={isMobile ? { opacity: 0 } : { y: 8, opacity: 0 }}
+        transition={{ duration: isMobile ? 0.08 : 0.16, ease: [0.16, 1, 0.3, 1] }}
         className={cn("flex flex-1 flex-col h-full w-full mx-auto", !isMobile && "max-w-2xl")}
       >
         {/* ────────────── Top YouTube Music Search Bar ────────────── */}

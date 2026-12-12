@@ -151,8 +151,8 @@ let mediaServerReleased = false;
 function routeRustEnded(): void {
   if (rustEndedRouted) return;
   rustEndedRouted = true;
-  rustAudio.setEndedListener(() => {
-    playbackOwner?.handleRustEnded();
+  rustAudio.setEndedListener((streamFailed) => {
+    playbackOwner?.handleRustEnded(streamFailed);
   });
 }
 
@@ -306,7 +306,7 @@ export class AudioEngine {
   private muted = false;
   private playbackRate = 1;
   private onEnded: ((isNaturalEnd?: boolean) => void) | null = null;
-  private endedAt: { positionSec: number; durationSec: number } | null = null;
+  private endedAt: { positionSec: number; durationSec: number; streamFailed?: boolean } | null = null;
   private loadRequestId = 0;
   private stateWaiters = new Set<{
     states: Set<number>;
@@ -463,17 +463,21 @@ export class AudioEngine {
   }
 
   /** Called by the process-wide Rust `ended` router, on the engine that owns playback. */
-  handleRustEnded(): void {
+  handleRustEnded(streamFailed = false): void {
     if (!this.rustTrackId) return;
     // Captured before `rustTrackId` goes, or both getters below fall back to zero and the
     // caller cannot tell a finished track from a stream that ran out.
-    this.endedAt = { positionSec: this.getCurrentTime(), durationSec: this.getDuration() };
+    this.endedAt = {
+      positionSec: this.getCurrentTime(),
+      durationSec: this.getDuration(),
+      streamFailed,
+    };
     this.rustTrackId = null;
     this.onEnded?.(false);
   }
 
   /** Position and duration as of the last `ended`. Consumed once. */
-  takeEndedPlayback(): { positionSec: number; durationSec: number } | null {
+  takeEndedPlayback(): { positionSec: number; durationSec: number; streamFailed?: boolean } | null {
     const snapshot = this.endedAt;
     this.endedAt = null;
     return snapshot;
@@ -832,7 +836,18 @@ export class AudioEngine {
   }
 
   getDuration(): number {
-    if (this.rustTrackId) return this.rustDurationSec;
+    if (this.rustTrackId) {
+      const liveRustDur =
+        rustAudio.getPositionTrackId() === this.rustTrackId ? rustAudio.getDuration() : 0;
+      const best = Math.max(
+        Number.isFinite(this.rustDurationSec) ? this.rustDurationSec : 0,
+        Number.isFinite(liveRustDur) ? liveRustDur : 0,
+      );
+      if (best > 0 && this.rustDurationSec <= 0) {
+        this.rustDurationSec = best;
+      }
+      return best;
+    }
     if (this.audio) return Number.isFinite(this.audio.duration) ? this.audio.duration : 0;
     return this.player?.getDuration() ?? 0;
   }

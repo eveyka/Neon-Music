@@ -8,6 +8,7 @@ export interface PlayerUIState {
   isLyricsFullscreen: boolean;
   isQueueOpen: boolean;
   isMobileNowPlayingOpen: boolean;
+  isSearchOpen: boolean;
 }
 
 type Listener = () => void;
@@ -21,6 +22,7 @@ class PlayerUIStore {
     isLyricsFullscreen: false,
     isQueueOpen: false,
     isMobileNowPlayingOpen: false,
+    isSearchOpen: false,
   };
   private listeners = new Set<Listener>();
 
@@ -85,6 +87,11 @@ class PlayerUIStore {
   toggleMobileNowPlaying() {
     this.setState({ isMobileNowPlayingOpen: !this.state.isMobileNowPlayingOpen });
   }
+
+  setSearchOpen(isSearchOpen: boolean) {
+    if (this.state.isSearchOpen === isSearchOpen) return;
+    this.setState({ isSearchOpen });
+  }
 }
 
 export const playerUIStore = new PlayerUIStore();
@@ -124,4 +131,8 @@ export function usePlayerUIState() {
 
 export function useIsMobileNowPlayingOpen(): boolean {
   return usePlayerUISelector((s) => s.isMobileNowPlayingOpen);
+}
+
+export function useIsSearchOpen(): boolean {
+  return usePlayerUISelector((s) => s.isSearchOpen);
 }

@@ -456,22 +456,25 @@ export class LibraryController {
    * to fully signed out — the same fallback `removeGoogleAccount` uses for a specific account.
    */
   async signOut(): Promise<void> {
+    this.sessionRecoveryPromise = null;
+    this.lastSessionRecoveryAt = 0;
+    this.clearAccountRatings(true);
+    this.setState({
+      status: "signed-out",
+      authPrompt: null,
+      authProgress: null,
+      library: null,
+      pendingLikeTrackIds: new Set(),
+      error: null,
+      sessionConfirmedAt: null,
+    });
     try {
       const fellBackToAnotherAccount = await this.dataSource.signOut?.() ?? false;
-      this.clearAccountRatings(true);
       if (fellBackToAnotherAccount) {
         this.setState({ status: "loading", library: null, authPrompt: null, error: null, sessionConfirmedAt: null });
         await this.refresh();
         return;
       }
-      this.setState({
-        status: "signed-out",
-        authPrompt: null,
-        library: null,
-        pendingLikeTrackIds: new Set(),
-        error: null,
-        sessionConfirmedAt: null,
-      });
     } catch (error) {
       this.setFailure("Unable to sign out.", error);
     }
@@ -660,7 +663,10 @@ export class LibraryController {
     if (!library) return false;
     return library.playlists.length > 0
       || library.albums.length > 0
-      || library.likedSongs.length > 0;
+      || library.likedSongs.length > 0
+      || (library.librarySongs?.length ?? 0) > 0
+      || (library.artists?.length ?? 0) > 0
+      || library.recentlyPlayed.length > 0;
   }
 
   private async refreshAfterSignIn(): Promise<void> {
