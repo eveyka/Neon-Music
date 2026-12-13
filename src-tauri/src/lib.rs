@@ -5409,6 +5409,15 @@ fn native_audio_ack_sync_state(
     Ok(())
 }
 
+#[tauri::command]
+fn native_provide_stream_source(
+    request_id: String,
+    source: Option<NativeAudioSource>,
+) -> Result<(), CommandError> {
+    background_queue::complete_js_stream_resolve(&request_id, source);
+    Ok(())
+}
+
 /// Devices cpal can currently see, for the output-device picker in Settings.
 #[tauri::command]
 fn native_audio_list_output_devices() -> Result<Vec<audio::AudioOutputDevice>, CommandError> {
@@ -7243,6 +7252,7 @@ pub fn run() {
             native_audio_begin_transition,
             native_audio_get_sync_state,
             native_audio_ack_sync_state,
+            native_provide_stream_source,
             native_audio_set_equalizer,
             native_audio_list_output_devices,
             native_audio_set_output_device,

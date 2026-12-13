@@ -16,6 +16,7 @@ import {
   beginTransition,
   getBackgroundSyncState,
   getLatestNativeAdvanceCount,
+  provideBackgroundStreamSource,
   setOutputDevice,
   syncBackgroundQueue,
   type BackgroundPlaybackSyncState,
@@ -3071,7 +3072,10 @@ export class PlayerController {
     }).catch(() => {});
   }
 
-  private scheduleUpcomingQueueBuffer(forceRestart = false): void {
+  private scheduleUpcomingQueueBuffer(
+    forceRestart = false,
+    lookaheadLimit = QUEUE_BUFFER_AHEAD,
+  ): void {
     if (
       !this.isTabActive ||
       !inTauriRuntime() ||
@@ -3092,7 +3096,7 @@ export class PlayerController {
         if (all.length === 0) return;
         const curIdx = this.queue.currentIndex >= 0 ? this.queue.currentIndex : 0;
         const candidates: Track[] = [];
-        const maxLookahead = Math.min(QUEUE_BUFFER_AHEAD, all.length);
+        const maxLookahead = Math.min(Math.max(1, lookaheadLimit), all.length);
         for (let offset = 1; offset <= maxLookahead; offset++) {
           const idx = curIdx + offset;
           if (idx < all.length) {
@@ -3286,10 +3290,11 @@ export class PlayerController {
       }
 
       void ackBackgroundSyncState(sync.nativeAdvanceCount).catch(() => {});
-      if (this.isForegroundInteractive()) {
+      const isForeground = this.isForegroundInteractive();
+      if (isForeground) {
         this.warmNextTrack();
-        this.scheduleUpcomingQueueBuffer();
       }
+      this.scheduleUpcomingQueueBuffer(false, isForeground ? QUEUE_BUFFER_AHEAD : 4);
       this.scheduleRustQueueSync(true);
     };
 
@@ -3303,6 +3308,28 @@ export class PlayerController {
     });
     this.syncBackgroundInFlight = promise;
     return promise;
+  }
+
+  async handleNativeResolveStream(req: { requestId: string; trackId: string }): Promise<void> {
+    const { requestId, trackId } = req;
+    if (!this.isTabActive || !this.dataSource.getStreamData) {
+      await provideBackgroundStreamSource(requestId, null).catch(() => {});
+      return;
+    }
+
+    try {
+      const track =
+        this.queue.all.find((t) => t.id === trackId) ??
+        this.state.history.find((t) => t.id === trackId) ??
+        ({ id: trackId, title: "", artist: "", source: "youtube" } as Track);
+
+      this.invalidateCachedTrackStream(trackId);
+      const data = await this.dataSource.getStreamData(track);
+      this.storeBufferedStream(trackId, data);
+      await provideBackgroundStreamSource(requestId, data.rustSource ?? null);
+    } catch {
+      await provideBackgroundStreamSource(requestId, null).catch(() => {});
+    }
   }
 
   private updateDiscordPresence() {

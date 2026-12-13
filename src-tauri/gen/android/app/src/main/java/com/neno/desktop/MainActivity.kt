@@ -398,6 +398,11 @@ class MainActivity : TauriActivity() {
     }
 
     fun dispatchMediaControl(command: String) {
+        if (command == "pumpWebView") {
+            pumpBackgroundWebView()
+            return
+        }
+
         val supportsNativeFallback =
             command == "next" ||
                 command == "prev" ||

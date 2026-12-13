@@ -1373,7 +1373,7 @@ impl Engine {
 }
 
 #[cfg(target_os = "android")]
-fn notify_android_media_command(command: &str) {
+pub(crate) fn notify_android_media_command(command: &str) {
     unsafe {
         let ctx = ndk_context::android_context();
         let vm_ptr = ctx.vm();

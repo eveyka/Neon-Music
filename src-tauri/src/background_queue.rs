@@ -1,5 +1,6 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -1003,6 +1004,81 @@ fn is_source_fresh(inner: &Arc<Mutex<BackgroundQueueInner>>, track_id: &str) -> 
         .unwrap_or(false)
 }
 
+static NEXT_JS_STREAM_RESOLVE_ID: AtomicU64 = AtomicU64::new(1);
+static PENDING_JS_STREAM_RESOLVES: OnceLock<
+    Mutex<HashMap<String, tokio::sync::oneshot::Sender<Option<NativeAudioSource>>>>,
+> = OnceLock::new();
+
+pub(crate) fn complete_js_stream_resolve(
+    request_id: &str,
+    source: Option<NativeAudioSource>,
+) {
+    let sender = PENDING_JS_STREAM_RESOLVES
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .ok()
+        .and_then(|mut guard| guard.remove(request_id));
+    if let Some(tx) = sender {
+        let _ = tx.send(source);
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NativeResolveStreamPayload {
+    request_id: String,
+    track_id: String,
+}
+
+async fn request_js_stream_source(
+    app: &AppHandle,
+    track_id: &str,
+) -> Option<NativeAudioSource> {
+    let seq = NEXT_JS_STREAM_RESOLVE_ID.fetch_add(1, Ordering::Relaxed);
+    let request_id = format!("{seq}:{track_id}");
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    {
+        let map = PENDING_JS_STREAM_RESOLVES.get_or_init(|| Mutex::new(HashMap::new()));
+        let Ok(mut guard) = map.lock() else {
+            return None;
+        };
+        guard.insert(request_id.clone(), tx);
+    }
+
+    if app
+        .emit(
+            "native-resolve-stream",
+            NativeResolveStreamPayload {
+                request_id: request_id.clone(),
+                track_id: track_id.to_string(),
+            },
+        )
+        .is_err()
+    {
+        if let Some(map) = PENDING_JS_STREAM_RESOLVES.get() {
+            if let Ok(mut guard) = map.lock() {
+                guard.remove(&request_id);
+            }
+        }
+        return None;
+    }
+
+    #[cfg(target_os = "android")]
+    audio::notify_android_media_command("pumpWebView");
+
+    match tokio::time::timeout(Duration::from_secs(6), rx).await {
+        Ok(Ok(source)) => source,
+        _ => {
+            if let Some(map) = PENDING_JS_STREAM_RESOLVES.get() {
+                if let Ok(mut guard) = map.lock() {
+                    guard.remove(&request_id);
+                }
+            }
+            None
+        }
+    }
+}
+
 /// Resolves and decodes `track` onto either the active (`standby = false`) or standby
 /// (`standby = true`) Rust deck, cascading from offline disk -> pre-resolved URL -> InnerTube.
 async fn resolve_and_load_native_track(
@@ -1062,6 +1138,25 @@ async fn resolve_and_load_native_track(
 
     if !is_generation_current(inner, expected_seq) || is_local_track_id(&track.track_id) {
         return None;
+    }
+
+    if let Some(js_source) = request_js_stream_source(app, &track.track_id).await {
+        if !is_generation_current(inner, expected_seq) {
+            return None;
+        }
+        if let Ok(dur) = native_audio_load_internal(
+            app,
+            native_audio,
+            track.track_id.clone(),
+            js_source.clone(),
+            Some(track.duration_sec),
+            Some(standby),
+        )
+        .await
+        {
+            store_resolved_source(inner, &track.track_id, &js_source);
+            return Some(dur);
+        }
     }
 
     if let Ok(candidates) = resolve_direct_youtube_audio_candidates(&track.track_id).await {

@@ -6,7 +6,7 @@ export type { QueueContext } from "./PlayerController";
 import { PlayerController, type PlayerSession, type PlayerState } from "./PlayerController";
 import { SearchController } from "./SearchController";
 import { TabManager } from "./TabManager";
-import { setSyncListener } from "./rustAudio";
+import { setResolveStreamListener, setSyncListener } from "./rustAudio";
 import { loadAppSession } from "./appSession";
 import { readSessionRestoreEnabled } from "../ui/settings/sessionRestore";
 import {
@@ -272,6 +272,9 @@ if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
     triggerNativeBackgroundSync;
   setSyncListener((sync) => {
     void tabManager.getActivePlayer().syncWithNativeBackgroundState(sync);
+  });
+  setResolveStreamListener((req) => {
+    void tabManager.getActivePlayer().handleNativeResolveStream(req);
   });
   if (typeof document !== "undefined") {
     document.addEventListener("visibilitychange", () => {

@@ -26,6 +26,8 @@ type PositionEvent = {
 
 type EndedEvent = { trackId: string; streamFailed?: boolean };
 
+export type ResolveStreamEvent = { requestId: string; trackId: string };
+
 export type BackgroundQueueTrackInput = {
   trackId: string;
   title: string;
@@ -69,6 +71,7 @@ let clockRate = 1;
 let latestNativeAdvanceCount = 0;
 let endedListener: ((streamFailed?: boolean) => void) | null = null;
 let syncListener: ((state: BackgroundPlaybackSyncState) => void) | null = null;
+let resolveStreamListener: ((event: ResolveStreamEvent) => void) | null = null;
 let unlisten: Promise<UnlistenFn[]> | null = null;
 
 /*
@@ -120,6 +123,11 @@ function ensureListening(): Promise<UnlistenFn[]> {
         }
         syncListener?.(state);
       }),
+      listen<ResolveStreamEvent>("native-resolve-stream", (event) => {
+        const payload = event.payload;
+        if (!payload?.requestId || !payload?.trackId) return;
+        resolveStreamListener?.(payload);
+      }),
     ]);
   }
   return unlisten;
@@ -132,6 +140,11 @@ export function setEndedListener(listener: ((streamFailed?: boolean) => void) | 
 
 export function setSyncListener(listener: ((state: BackgroundPlaybackSyncState) => void) | null): void {
   syncListener = listener;
+  if (listener) void ensureListening();
+}
+
+export function setResolveStreamListener(listener: ((event: ResolveStreamEvent) => void) | null): void {
+  resolveStreamListener = listener;
   if (listener) void ensureListening();
 }
 
@@ -332,6 +345,16 @@ export async function getBackgroundSyncState(): Promise<BackgroundPlaybackSyncSt
 
 export function ackBackgroundSyncState(nativeAdvanceCount: number): Promise<void> {
   return invoke("native_audio_ack_sync_state", { nativeAdvanceCount });
+}
+
+export function provideBackgroundStreamSource(
+  requestId: string,
+  source: BackgroundQueueTrackInput["source"],
+): Promise<void> {
+  return invoke("native_provide_stream_source", {
+    requestId,
+    source: source ?? null,
+  });
 }
 
 export function warn(context: string, error: unknown): void {
