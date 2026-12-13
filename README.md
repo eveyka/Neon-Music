@@ -8,8 +8,8 @@
   </p>
 
   <p>
-    <a href="https://github.com/eveyka/Neon-Music/releases/tag/v1.2.26">
-      <img src="https://img.shields.io/badge/Release-v1.2.26-ff1744?style=for-the-badge&logo=android&logoColor=white" alt="Latest Release v1.2.26" />
+    <a href="https://github.com/eveyka/Neon-Music/releases/tag/v1.2.27">
+      <img src="https://img.shields.io/badge/Release-v1.2.27-ff1744?style=for-the-badge&logo=android&logoColor=white" alt="Latest Release v1.2.27" />
     </a>
     <a href="https://github.com/eveyka/Neon-Music/releases">
       <img src="https://img.shields.io/badge/Platforms-Android%20%7C%20iOS%20%7C%20Desktop-4f46e5?style=for-the-badge" alt="Supported Platforms" />
@@ -23,7 +23,7 @@
   </p>
 
   <p>
-    <a href="#-downloads--installation"><strong>Download APK (v1.2.26)</strong></a> •
+    <a href="#-downloads--installation"><strong>Download APK (v1.2.27)</strong></a> •
     <a href="#-interface-showcase"><strong>Screenshots</strong></a> •
     <a href="#-whats-new--core-features"><strong>Features</strong></a> •
     <a href="#%EF%B8%8F-architecture--tech-stack"><strong>Architecture</strong></a> •
@@ -139,7 +139,7 @@
 ## ✨ What's New & Core Features
 
 > [!TIP]
-> **v1.2.26 Highlight:** Delivers 60fps Android UI smoothness (windowed Liked Songs virtualization, throttled/pausing ambient video canvas, stabilized callbacks & lazy/idle-preloaded Search overlay, subtle mobile haptics), reliable lock-screen/Bluetooth Next & Prev + radio autoplay in Rust background playback, instant earbud/Bluetooth route switches without re-resolve gaps, InnerTube failure cooldowns, and full local/offline source preservation.
+> **v1.2.27 Highlight:** Eliminates the Android screen-off 5-second auto-next loop by matching `googlevideo` request headers to each stream's `c=` InnerTube client (`ANDROID_VR`, `IOS`, `ANDROID`, `TVHTML5`), replacing the 25s total-body request timeout with a 20s header timeout + sequential 512 KB tail slices, and cooling down failing direct clients when streams drop.
 
 <table>
   <tr>
@@ -184,14 +184,14 @@
 
 ## 📥 Downloads & Installation
 
-Get the latest **v1.2.26** builds from the **[GitHub Releases Page](https://github.com/eveyka/Neon-Music/releases/tag/v1.2.26)**:
+Get the latest **v1.2.27** builds from the **[GitHub Releases Page](https://github.com/eveyka/Neon-Music/releases/tag/v1.2.27)**:
 
 | Platform | Package | Size | Notes |
 | :--- | :--- | :--- | :--- |
-| **Android (ARM64)** | [**`Neno-Music-v1.2.26-arm64-v8a.apk`**](https://github.com/eveyka/Neon-Music/releases/download/v1.2.26/Neno-Music-v1.2.26-arm64-v8a.apk) | `11.7 MB` | **Recommended** for all modern Android phones |
-| **Android (Universal)** | [**`Neno-Music-v1.2.26-universal.apk`**](https://github.com/eveyka/Neon-Music/releases/download/v1.2.26/Neno-Music-v1.2.26-universal.apk) | `36.6 MB` | All-in-one APK for every Android CPU architecture |
-| **Android (ARMv7 32-bit)** | [**`Neno-Music-v1.2.26-armeabi-v7a.apk`**](https://github.com/eveyka/Neon-Music/releases/download/v1.2.26/Neno-Music-v1.2.26-armeabi-v7a.apk) | `10.3 MB` | Optimized for older 32-bit Android devices |
-| **Android (x86_64)** | [**`Neno-Music-v1.2.26-x86_64.apk`**](https://github.com/eveyka/Neon-Music/releases/download/v1.2.26/Neno-Music-v1.2.26-x86_64.apk) | `11.3 MB` | Emulators & x86_64 Android tablets / ChromeOS |
+| **Android (ARM64)** | [**`Neno-Music-v1.2.27-arm64-v8a.apk`**](https://github.com/eveyka/Neon-Music/releases/download/v1.2.27/Neno-Music-v1.2.27-arm64-v8a.apk) | `11.7 MB` | **Recommended** for all modern Android phones |
+| **Android (Universal)** | [**`Neno-Music-v1.2.27-universal.apk`**](https://github.com/eveyka/Neon-Music/releases/download/v1.2.27/Neno-Music-v1.2.27-universal.apk) | `36.6 MB` | All-in-one APK for every Android CPU architecture |
+| **Android (ARMv7 32-bit)** | [**`Neno-Music-v1.2.27-armeabi-v7a.apk`**](https://github.com/eveyka/Neon-Music/releases/download/v1.2.27/Neno-Music-v1.2.27-armeabi-v7a.apk) | `10.3 MB` | Optimized for older 32-bit Android devices |
+| **Android (x86_64)** | [**`Neno-Music-v1.2.27-x86_64.apk`**](https://github.com/eveyka/Neon-Music/releases/download/v1.2.27/Neno-Music-v1.2.27-x86_64.apk) | `11.3 MB` | Emulators & x86_64 Android tablets / ChromeOS |
 | **Desktop & iOS** | [**Browse All Releases**](https://github.com/eveyka/Neon-Music/releases) | — | Windows, macOS, Linux, and iOS builds across releases |
 
 > [!IMPORTANT]
