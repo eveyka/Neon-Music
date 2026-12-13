@@ -1036,7 +1036,7 @@ async fn request_js_stream_source(
 ) -> Option<NativeAudioSource> {
     let seq = NEXT_JS_STREAM_RESOLVE_ID.fetch_add(1, Ordering::Relaxed);
     let request_id = format!("{seq}:{track_id}");
-    let (tx, rx) = tokio::sync::oneshot::channel();
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
     {
         let map = PENDING_JS_STREAM_RESOLVES.get_or_init(|| Mutex::new(HashMap::new()));
         let Ok(mut guard) = map.lock() else {
@@ -1066,17 +1066,34 @@ async fn request_js_stream_source(
     #[cfg(target_os = "android")]
     audio::notify_android_media_command("pumpWebView");
 
-    match tokio::time::timeout(Duration::from_secs(6), rx).await {
-        Ok(Ok(source)) => source,
-        _ => {
-            if let Some(map) = PENDING_JS_STREAM_RESOLVES.get() {
-                if let Ok(mut guard) = map.lock() {
-                    guard.remove(&request_id);
+    // Re-pump throttled Android WebViews every 2s while waiting up to 15s for
+    // mintPoToken + getStreamData to complete in JS.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            break;
+        }
+        let step = (deadline - now).min(Duration::from_secs(2));
+        match tokio::time::timeout(step, &mut rx).await {
+            Ok(Ok(source)) => return source,
+            Ok(Err(_)) => break,
+            Err(_) => {
+                if tokio::time::Instant::now() >= deadline {
+                    break;
                 }
+                #[cfg(target_os = "android")]
+                audio::notify_android_media_command("pumpWebView");
             }
-            None
         }
     }
+
+    if let Some(map) = PENDING_JS_STREAM_RESOLVES.get() {
+        if let Ok(mut guard) = map.lock() {
+            guard.remove(&request_id);
+        }
+    }
+    None
 }
 
 /// Resolves and decodes `track` onto either the active (`standby = false`) or standby
@@ -1157,6 +1174,12 @@ async fn resolve_and_load_native_track(
             store_resolved_source(inner, &track.track_id, &js_source);
             return Some(dur);
         }
+    }
+
+    // Standby pre-buffering must never fall back to un-PO-tokenized direct InnerTube
+    // candidates, which YouTube cuts off around 30s.
+    if standby {
+        return None;
     }
 
     if let Ok(candidates) = resolve_direct_youtube_audio_candidates(&track.track_id).await {

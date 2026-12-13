@@ -87,6 +87,7 @@ class MainActivity : TauriActivity() {
             try {
                 val wv = resolveWebView()
                 wv?.let {
+                    it.onResume()
                     it.resumeTimers()
                     val tickJs = "if (typeof window.__neno_background_tick === 'function') { window.__neno_background_tick(); } else { void 0; }"
                     it.evaluateJavascript(tickJs, null)
