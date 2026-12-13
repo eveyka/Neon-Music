@@ -24,57 +24,48 @@ android {
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1002000").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.2.0")
     }
+    val keystoreProps = Properties()
+    val keystorePropsFile = listOf(
+        file("keystore.properties"),
+        rootProject.file("keystore.properties")
+    ).firstOrNull { it.exists() }
+    if (keystorePropsFile != null) {
+        keystorePropsFile.inputStream().use { keystoreProps.load(it) }
+    }
+
+    val envKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
+        ?: (project.findProperty("NENO_RELEASE_STORE_FILE") as? String)
+        ?: keystoreProps.getProperty("storeFile")
+    val releaseKeystoreFile = listOfNotNull(
+        envKeystorePath?.let { rootProject.file(it).takeIf { f -> f.exists() } ?: file(it) },
+        file("neno-upload.keystore"),
+        rootProject.file("neno-upload.keystore"),
+        file("neno-release.keystore"),
+        file("../neno-release.keystore"),
+        rootProject.file("neno-release.keystore")
+    ).firstOrNull { it.exists() }
+    val releaseStorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+        ?: (project.findProperty("NENO_RELEASE_STORE_PASSWORD") as? String)
+        ?: keystoreProps.getProperty("storePassword")
+    val releaseKeyAlias = System.getenv("ANDROID_KEY_ALIAS")
+        ?: (project.findProperty("NENO_RELEASE_KEY_ALIAS") as? String)
+        ?: keystoreProps.getProperty("keyAlias")
+    val releaseKeyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+        ?: (project.findProperty("NENO_RELEASE_KEY_PASSWORD") as? String)
+        ?: keystoreProps.getProperty("keyPassword")
+    val hasReleaseSigning =
+        releaseKeystoreFile != null &&
+            !releaseStorePassword.isNullOrEmpty() &&
+            !releaseKeyAlias.isNullOrEmpty() &&
+            !releaseKeyPassword.isNullOrEmpty()
+
     signingConfigs {
-        create("release") {
-            val keystoreProps = Properties()
-            val keystorePropsFile = listOf(
-                file("keystore.properties"),
-                rootProject.file("keystore.properties")
-            ).firstOrNull { it.exists() }
-            if (keystorePropsFile != null) {
-                keystorePropsFile.inputStream().use { keystoreProps.load(it) }
-            }
-
-            val envKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
-                ?: (project.findProperty("NENO_RELEASE_STORE_FILE") as? String)
-                ?: keystoreProps.getProperty("storeFile")
-            val keystoreFile = listOfNotNull(
-                envKeystorePath?.let { rootProject.file(it).takeIf { f -> f.exists() } ?: file(it) },
-                file("neno-upload.keystore"),
-                rootProject.file("neno-upload.keystore"),
-                file("neno-release.keystore"),
-                file("../neno-release.keystore"),
-                rootProject.file("neno-release.keystore")
-            ).firstOrNull { it.exists() }
-            val releaseStorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
-                ?: (project.findProperty("NENO_RELEASE_STORE_PASSWORD") as? String)
-                ?: keystoreProps.getProperty("storePassword")
-            val releaseKeyAlias = System.getenv("ANDROID_KEY_ALIAS")
-                ?: (project.findProperty("NENO_RELEASE_KEY_ALIAS") as? String)
-                ?: keystoreProps.getProperty("keyAlias")
-            val releaseKeyPassword = System.getenv("ANDROID_KEY_PASSWORD")
-                ?: (project.findProperty("NENO_RELEASE_KEY_PASSWORD") as? String)
-                ?: keystoreProps.getProperty("keyPassword")
-
-            if (
-                keystoreFile != null &&
-                !releaseStorePassword.isNullOrEmpty() &&
-                !releaseKeyAlias.isNullOrEmpty() &&
-                !releaseKeyPassword.isNullOrEmpty()
-            ) {
-                storeFile = keystoreFile
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseKeystoreFile
                 storePassword = releaseStorePassword
                 keyAlias = releaseKeyAlias
                 keyPassword = releaseKeyPassword
-                enableV1Signing = true
-                enableV2Signing = true
-                enableV3Signing = true
-            } else {
-                val debugKeystore = signingConfigs.getByName("debug")
-                storeFile = debugKeystore.storeFile
-                storePassword = debugKeystore.storePassword
-                keyAlias = debugKeystore.keyAlias
-                keyPassword = debugKeystore.keyPassword
                 enableV1Signing = true
                 enableV2Signing = true
                 enableV3Signing = true
@@ -96,7 +87,7 @@ android {
         }
         getByName("release") {
             manifestPlaceholders["usesCleartextTraffic"] = "false"
-            signingConfig = signingConfigs.getByName("release")
+            signingConfig = signingConfigs.getByName(if (hasReleaseSigning) "release" else "debug")
             isDebuggable = false
             isJniDebuggable = false
             isMinifyEnabled = true
