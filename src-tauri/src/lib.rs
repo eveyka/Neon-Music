@@ -3906,19 +3906,15 @@ const AUDIO_MIN_CHUNK_BYTES: u64 = 512 * 1024;
  * like the others meant ~700 KB before the first note; this is enough to decode a header.
  */
 const AUDIO_HEAD_CHUNK_BYTES: usize = 96 * 1024;
+const AUDIO_TAIL_CHUNK_BYTES: usize = 512 * 1024;
 
 /**
- * The two ranges a *playback* body is fetched in: a small head, then all the rest.
+ * Splits a playback body into sequential ranges: a small 96 KB head for instant playback start,
+ * followed by 512 KB sequential tail slices fetched one at a time.
  *
- * Playback does not fan out. googlevideo refuses ranges when several are in flight on one
- * session — always the later ones, never the first — and with a track playing and another
- * warming behind it there are always two fills competing. Lowering the fan-out did not stop
- * it; removing it does, and this is how a browser streams the same file anyway.
- *
- * The speed argument for fanning out does not apply here. It exists so a *download* finishes
- * quickly; playback only has to outrun the listener, and a ~130 kbps track needs about 16 KB/s
- * against a single stream that delivers far more. Latency is already handled by the head being
- * small — that is the only part a click waits for.
+ * Playback still never fans out concurrently (googlevideo refuses parallel ranges on the same
+ * session), while keeping tail ranges at 512 KB lets a brief mobile network hiccup retry just
+ * one slice instead of discarding a multi-megabyte body transfer.
  */
 fn playback_ranges(total: usize) -> Vec<(usize, usize)> {
     if total == 0 {
@@ -3926,8 +3922,11 @@ fn playback_ranges(total: usize) -> Vec<(usize, usize)> {
     }
     let head = AUDIO_HEAD_CHUNK_BYTES.min(total);
     let mut ranges = vec![(0, head - 1)];
-    if head < total {
-        ranges.push((head, total - 1));
+    let mut offset = head;
+    while offset < total {
+        let end = (offset + AUDIO_TAIL_CHUNK_BYTES - 1).min(total - 1);
+        ranges.push((offset, end));
+        offset = end + 1;
     }
     ranges
 }
@@ -4001,30 +4000,80 @@ fn signed_content_length(request_url: &url::Url) -> Option<u64> {
         .and_then(|(_, value)| value.parse::<u64>().ok())
 }
 
-/// A googlevideo media request, dressed the way the browser dresses one.
+/// A googlevideo media request, matching headers to the `c=` InnerTube client encoded in the URL.
 ///
-/// Origin and Referer name music.youtube.com because that is the session the URL was issued to,
-/// and the cookie because the player's own media requests are credentialed — googlevideo echoes
-/// `access-control-allow-credentials` back at them.
+/// Native mobile clients (`ANDROID_VR`, `IOS`, `ANDROID`) must send their matching mobile
+/// `User-Agent` without browser `Origin`/`Referer`/`Cookie` headers; otherwise googlevideo CDN
+/// throttles or 403-refuses chunk 1+.
 fn googlevideo_audio_request(
     client: &reqwest::Client,
     url: &str,
     cookie: Option<&str>,
 ) -> reqwest::RequestBuilder {
-    let request = client
-        .get(url)
-        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-        .header("Accept", "*/*")
-        // identity so the CDN does not gzip audio that is already compressed; the length
-        // check downstream depends on Content-Length meaning what it says.
-        .header("Accept-Encoding", "identity;q=1, *;q=0")
-        .header("Accept-Language", "en-US,en;q=0.9")
-        .header("Origin", "https://music.youtube.com")
-        .header("Referer", "https://music.youtube.com/");
+    let client_tag = url::Url::parse(url)
+        .ok()
+        .and_then(|parsed| {
+            parsed
+                .query_pairs()
+                .find(|(key, _)| key == "c")
+                .map(|(_, value)| value.into_owned())
+        });
 
-    match cookie.filter(|value| !value.trim().is_empty()) {
-        Some(cookie) => request.header("Cookie", cookie),
-        None => request,
+    match client_tag.as_deref() {
+        Some("ANDROID_VR") => client
+            .get(url)
+            .header(
+                "User-Agent",
+                "com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            )
+            .header("Accept", "*/*")
+            .header("Accept-Encoding", "identity;q=1, *;q=0"),
+        Some("IOS") => client
+            .get(url)
+            .header(
+                "User-Agent",
+                "com.google.ios.youtube/20.11.6 (iPhone10,4; U; CPU iOS 16_7_7 like Mac OS X)",
+            )
+            .header("Accept", "*/*")
+            .header("Accept-Encoding", "identity;q=1, *;q=0"),
+        Some("ANDROID") => client
+            .get(url)
+            .header(
+                "User-Agent",
+                "com.google.android.youtube/21.03.36(Linux; U; Android 16; en_US; SM-S908E Build/TP1A.220624.014) gzip",
+            )
+            .header("Accept", "*/*")
+            .header("Accept-Encoding", "identity;q=1, *;q=0"),
+        Some("TVHTML5") => {
+            let request = client
+                .get(url)
+                .header("User-Agent", "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version")
+                .header("Accept", "*/*")
+                .header("Accept-Encoding", "identity;q=1, *;q=0")
+                .header("Origin", "https://www.youtube.com")
+                .header("Referer", "https://www.youtube.com/");
+            match cookie.filter(|value| !value.trim().is_empty()) {
+                Some(cookie) => request.header("Cookie", cookie),
+                None => request,
+            }
+        }
+        _ => {
+            let request = client
+                .get(url)
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+                .header("Accept", "*/*")
+                // identity so the CDN does not gzip audio that is already compressed; the length
+                // check downstream depends on Content-Length meaning what it says.
+                .header("Accept-Encoding", "identity;q=1, *;q=0")
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .header("Origin", "https://music.youtube.com")
+                .header("Referer", "https://music.youtube.com/");
+
+            match cookie.filter(|value| !value.trim().is_empty()) {
+                Some(cookie) => request.header("Cookie", cookie),
+                None => request,
+            }
+        }
     }
 }
 
@@ -4708,12 +4757,13 @@ async fn fill_media_buffer(
                 }
             }
 
-            match googlevideo_audio_request(&client, &ranged, cookie.as_deref())
-                .timeout(Duration::from_secs(25))
-                .send()
-                .await
+            match tokio::time::timeout(
+                Duration::from_secs(20),
+                googlevideo_audio_request(&client, &ranged, cookie.as_deref()).send(),
+            )
+            .await
             {
-                Ok(mut response) if response.status().is_success() => {
+                Ok(Ok(mut response)) if response.status().is_success() => {
                     let mut stream_succeeded = false;
                     let mut received_chunk_bytes = 0usize;
                     loop {
@@ -4777,6 +4827,7 @@ async fn fill_media_buffer(
                                 "[internal][tauri][warn] fill_media_buffer bad container track_id={}",
                                 track_id
                             );
+                            cooldown_direct_client_for_url(&url);
                             fail(&buffer);
                             return;
                         }
@@ -4785,11 +4836,14 @@ async fn fill_media_buffer(
                     success = true;
                     break;
                 }
-                Ok(response) => {
+                Ok(Ok(response)) => {
                     last_error = cache_error(format!("range returned {}", response.status()));
                 }
-                Err(error) => {
+                Ok(Err(error)) => {
                     last_error = cache_error(format!("audio range request failed: {error}"));
+                }
+                Err(_) => {
+                    last_error = cache_error("audio range connect/headers timed out");
                 }
             }
         }
@@ -4799,6 +4853,7 @@ async fn fill_media_buffer(
                 fail(&buffer);
                 return;
             }
+            cooldown_direct_client_for_url(&url);
             eprintln!(
                 "[internal][tauri][warn] fill_media_buffer chunk {} failed ({}) falling back track_id={}",
                 index, last_error.message, track_id
@@ -5516,7 +5571,6 @@ async fn fetch_direct_youtube_audio_candidate(
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 const DIRECT_YOUTUBE_CLIENT_COOLDOWN: Duration = Duration::from_secs(5 * 60);
 
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 static DIRECT_YOUTUBE_CLIENT_FAILURES: std::sync::OnceLock<Mutex<HashMap<&'static str, Instant>>> =
     std::sync::OnceLock::new();
 
@@ -5535,7 +5589,6 @@ fn is_direct_client_on_cooldown(client_key: &'static str) -> bool {
     false
 }
 
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 fn record_direct_client_outcome(client_key: &'static str, succeeded: bool) {
     let map = DIRECT_YOUTUBE_CLIENT_FAILURES.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(mut guard) = map.lock() {
@@ -5545,6 +5598,27 @@ fn record_direct_client_outcome(client_key: &'static str, succeeded: bool) {
             guard.insert(client_key, Instant::now());
         }
     }
+}
+
+pub(crate) fn cooldown_direct_client_for_url(url: &str) {
+    let Ok(parsed) = url::Url::parse(url) else {
+        return;
+    };
+    let Some(client_val) = parsed
+        .query_pairs()
+        .find(|(key, _)| key == "c")
+        .map(|(_, value)| value.into_owned())
+    else {
+        return;
+    };
+    let client_key = match client_val.as_str() {
+        "ANDROID_VR" => "ANDROID_VR",
+        "IOS" => "iOS",
+        "ANDROID" => "ANDROID",
+        "TVHTML5" => "TV",
+        _ => return,
+    };
+    record_direct_client_outcome(client_key, false);
 }
 
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
@@ -7394,16 +7468,22 @@ mod tests {
         assert_eq!(reader.seek(SeekFrom::Start(2)).unwrap(), 2);
     }
 
-    /// The head decides how long a click waits for sound, and the two ranges must tile the
-    /// body exactly — a gap here is a hole in the audio.
+    /// The head decides how long a click waits for sound, and the sequential ranges must tile
+    /// the body exactly — a gap here is a hole in the audio.
     #[test]
     fn playback_ranges_lead_with_a_small_head_and_cover_everything() {
         let total = 4_000_000;
         let ranges = playback_ranges(total);
 
-        assert_eq!(ranges.len(), 2, "playback fetches a head and then the rest, nothing more");
+        assert!(ranges.len() >= 2, "playback fetches a head and sequential tail slices");
         assert_eq!(ranges[0], (0, AUDIO_HEAD_CHUNK_BYTES - 1));
-        assert_eq!(ranges[1], (AUDIO_HEAD_CHUNK_BYTES, total - 1));
+        for &(start, end) in &ranges[1..] {
+            let len = end - start + 1;
+            assert!(
+                len <= 512 * 1024,
+                "each tail slice should be at most 512 KB, got {len}"
+            );
+        }
 
         let mut next = 0;
         for (start, end) in &ranges {

@@ -454,6 +454,20 @@ async fn advance_after_ended(
         if is_premature {
             guard.premature_retried_track_id = Some(ended_track_id.to_string());
             guard.source_cached_at.remove(ended_track_id);
+            if stream_failed {
+                for item in &guard.tracks {
+                    if item.track_id == ended_track_id {
+                        if let Some(NativeAudioSource::Stream { url, .. }) = item.source.as_ref() {
+                            crate::cooldown_direct_client_for_url(url);
+                        }
+                    }
+                }
+                if let Some(NativeAudioSource::Stream { url, .. }) =
+                    fallback_meta.as_ref().and_then(|m| m.source.as_ref())
+                {
+                    crate::cooldown_direct_client_for_url(url);
+                }
+            }
             // Clear cached URL so premature reload never replays an expired or 403 stream URL.
             for item in &mut guard.tracks {
                 if item.track_id == ended_track_id
