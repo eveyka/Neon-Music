@@ -277,10 +277,20 @@ if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
     void tabManager.getActivePlayer().handleNativeResolveStream(req);
   });
   if (typeof document !== "undefined") {
+    let lastHiddenAt = document.hidden ? Date.now() : 0;
     document.addEventListener("visibilitychange", () => {
-      if (!document.hidden) {
-        triggerNativeBackgroundSync();
+      if (document.hidden) {
+        lastHiddenAt = Date.now();
+        return;
       }
+      const hiddenDurationMs = lastHiddenAt > 0 ? Date.now() - lastHiddenAt : 0;
+      lastHiddenAt = 0;
+      const activePlayer = tabManager.getActivePlayer();
+      if (hiddenDurationMs > 2 * 60 * 1000 && activePlayer.getState().status !== "playing") {
+        activePlayer.markAudioRouteNeedsRefresh();
+        dataSource.warmPlayback?.();
+      }
+      triggerNativeBackgroundSync();
     });
   }
   window.addEventListener("focus", triggerNativeBackgroundSync);

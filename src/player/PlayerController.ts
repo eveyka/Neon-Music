@@ -277,6 +277,10 @@ export class PlayerController {
   private queueSyncTimerId: number | null = null;
   private lastKnownNativeAdvanceCount = 0;
   private syncBackgroundInFlight: Promise<void> | null = null;
+  private foregroundLoadInFlight = false;
+  private userPlaySeq = 0;
+  private lastUserPlayAt = 0;
+  private lastUserPlayNativeAdvanceCount = -1;
 
   private isForegroundInteractive(): boolean {
     const bridge = (globalThis as unknown as {
@@ -504,7 +508,16 @@ export class PlayerController {
       ?? offlineTrack
       ?? this.warmedTrackMetadata.get(videoId);
 
-    const isPreloaded = this.audioEngine.hasPreloaded(videoId);
+    const isPreloaded =
+      !(this.needsAudioRouteRefresh && usesRustAudioEngine()) &&
+      this.audioEngine.hasPreloaded(videoId);
+    const isForegroundPlay = expectedAdvance === undefined;
+    const userPlaySeq = isForegroundPlay ? ++this.userPlaySeq : this.userPlaySeq;
+    if (isForegroundPlay) {
+      this.foregroundLoadInFlight = true;
+      this.lastUserPlayAt = now;
+      this.lastUserPlayNativeAdvanceCount = getLatestNativeAdvanceCount();
+    }
     // Update the UI immediately on click with the known track metadata so the player bar
     // and active row respond in the next frame rather than waiting for stop/IPC/network calls.
     if (knownTrack) {
@@ -755,24 +768,32 @@ export class PlayerController {
       if (requestId !== this.playTrackRequestId) return false;
       this.setError(error);
       return false;
+    } finally {
+      if (isForegroundPlay && this.userPlaySeq === userPlaySeq) {
+        this.foregroundLoadInFlight = false;
+      }
     }
   }
 
   async play(): Promise<void> {
-    if (this.recoveryPromise) {
-      logInternalInfo("PlayerController.play awaiting in-flight audio recovery");
-      await this.recoveryPromise.catch(() => { });
-    }
-    const activeExternal = this.externalClock;
-    if (activeExternal && activeExternal.trackId === this.state.currentTrack?.id) {
-      this.setState({ status: "playing", error: null });
-      return;
-    }
-    logInternalInfo("PlayerController.play start", {
-      currentStatus: this.state.status,
-      currentTrackId: this.state.currentTrack?.id ?? null,
-    });
+    const userPlaySeq = ++this.userPlaySeq;
+    this.foregroundLoadInFlight = true;
+    this.lastUserPlayAt = Date.now();
+    this.lastUserPlayNativeAdvanceCount = getLatestNativeAdvanceCount();
     try {
+      if (this.recoveryPromise) {
+        logInternalInfo("PlayerController.play awaiting in-flight audio recovery");
+        await this.recoveryPromise.catch(() => { });
+      }
+      const activeExternal = this.externalClock;
+      if (activeExternal && activeExternal.trackId === this.state.currentTrack?.id) {
+        this.setState({ status: "playing", error: null });
+        return;
+      }
+      logInternalInfo("PlayerController.play start", {
+        currentStatus: this.state.status,
+        currentTrackId: this.state.currentTrack?.id ?? null,
+      });
       let track = this.state.currentTrack;
       if (!track) {
         logInternalWarn("PlayerController.play no current track, loading fallback");
@@ -894,6 +915,10 @@ export class PlayerController {
       logInternalInfo("PlayerController.play success", { trackId: track.id });
     } catch (error) {
       this.setError(error);
+    } finally {
+      if (this.userPlaySeq === userPlaySeq) {
+        this.foregroundLoadInFlight = false;
+      }
     }
   }
 
@@ -3168,6 +3193,14 @@ export class PlayerController {
     }
 
     const run = async () => {
+      if (
+        !overrideState &&
+        (this.foregroundLoadInFlight || this.state.status === "loading")
+      ) {
+        logInternalInfo("PlayerController.syncWithNativeBackgroundState skipped while foreground load is active");
+        return;
+      }
+
       const sync = overrideState ?? (await getBackgroundSyncState().catch(() => null));
       if (!sync || !sync.currentTrackId) return;
 
@@ -3184,6 +3217,23 @@ export class PlayerController {
         (this.state.status === "playing" ||
           this.state.status === "paused" ||
           this.state.status === "loading");
+
+      if (
+        !overrideState &&
+        !advanceBumped &&
+        (this.foregroundLoadInFlight ||
+          this.state.status === "loading" ||
+          (this.lastUserPlayNativeAdvanceCount >= 0 &&
+            sync.nativeAdvanceCount <= this.lastUserPlayNativeAdvanceCount &&
+            Date.now() - this.lastUserPlayAt < 15000))
+      ) {
+        logInternalInfo("PlayerController.syncWithNativeBackgroundState skipped stale background snapshot", {
+          syncTrackId: sync.currentTrackId,
+          currentTrackId: this.state.currentTrack?.id ?? null,
+          status: this.state.status,
+        });
+        return;
+      }
 
       if (!advanceBumped && !trackChanged && !statusChanged) {
         return;

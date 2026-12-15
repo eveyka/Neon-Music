@@ -471,9 +471,13 @@ const PLAYLIST_EMPTY_RETRY_DELAYS_MS = [0, 600, 1_500];
 class YouTubeMusicAuthError extends AuthExpiredError {}
 
 export class YouTubeMusicDataSource extends DataSource {
+  private static readonly CLIENT_MAX_AGE_MS = 2 * 60 * 60 * 1000;
   private musicClientPromise: Promise<Innertube> | null = null;
+  private musicClientCreatedAt = 0;
   private webClientPromise: Promise<Innertube> | null = null;
+  private webClientCreatedAt = 0;
   private downloadClientPromise: Promise<Innertube> | null = null;
+  private downloadClientCreatedAt = 0;
   /** See `withDownloadLock`. */
   private readonly downloadQueue = createSerialQueue();
   /*
@@ -593,11 +597,39 @@ export class YouTubeMusicDataSource extends DataSource {
     return client;
   }
 
+  private isClientExpired(createdAt: number): boolean {
+    return createdAt <= 0 || Date.now() - createdAt >= YouTubeMusicDataSource.CLIENT_MAX_AGE_MS;
+  }
+
+  private hasFreshCachedClient(label: ClientLabel): boolean {
+    if (label === "download") {
+      return Boolean(this.downloadClientPromise) && !this.isClientExpired(this.downloadClientCreatedAt);
+    }
+    if (label === "music") {
+      return Boolean(this.musicClientPromise) && !this.isClientExpired(this.musicClientCreatedAt);
+    }
+    return Boolean(this.webClientPromise) && !this.isClientExpired(this.webClientCreatedAt);
+  }
+
+  private invalidateClient(label: ClientLabel): void {
+    if (label === "download") {
+      this.downloadClientPromise = null;
+      this.downloadClientCreatedAt = 0;
+    } else if (label === "music") {
+      this.musicClientPromise = null;
+      this.musicClientCreatedAt = 0;
+    } else {
+      this.webClientPromise = null;
+      this.webClientCreatedAt = 0;
+    }
+  }
+
   private getMusicClient(): Promise<Innertube> {
-    if (!this.musicClientPromise) {
+    if (!this.musicClientPromise || this.isClientExpired(this.musicClientCreatedAt)) {
       logInternalInfo("YouTubeMusicDataSource.getMusicClient creating client");
+      this.musicClientCreatedAt = Date.now();
       this.musicClientPromise = this.createMusicClient(true).catch((error) => {
-        this.musicClientPromise = null;
+        this.invalidateClient("music");
         throw error;
       });
     }
@@ -606,15 +638,16 @@ export class YouTubeMusicDataSource extends DataSource {
   }
 
   private getWebClient(): Promise<Innertube> {
-    if (!this.webClientPromise) {
+    if (!this.webClientPromise || this.isClientExpired(this.webClientCreatedAt)) {
       logInternalInfo("YouTubeMusicDataSource.getWebClient creating client");
       // No player needed: this client only enumerates accounts and resolves like endpoints,
       // neither of which touches stream URLs, and retrieving it downloads the player script.
+      this.webClientCreatedAt = Date.now();
       this.webClientPromise = Innertube.create({
         ...this.getSessionOptions(false),
         client_type: ClientType.WEB,
       }).catch((error) => {
-        this.webClientPromise = null;
+        this.invalidateClient("web");
         throw error;
       });
     }
@@ -643,8 +676,9 @@ export class YouTubeMusicDataSource extends DataSource {
    * The token itself is *not* set here, because it is bound per track: see attestForTrack.
    */
   private getDownloadClient(): Promise<Innertube> {
-    if (!this.downloadClientPromise) {
+    if (!this.downloadClientPromise || this.isClientExpired(this.downloadClientCreatedAt)) {
       logInternalInfo("YouTubeMusicDataSource.getDownloadClient creating client");
+      this.downloadClientCreatedAt = Date.now();
       this.downloadClientPromise = (async () => {
         const client = await Innertube.create({
           fetch: tauriFetch,
@@ -657,7 +691,7 @@ export class YouTubeMusicDataSource extends DataSource {
         void this.refreshMusicClientMetadata(client);
         return client;
       })().catch((error) => {
-        this.downloadClientPromise = null;
+        this.invalidateClient("download");
         throw error;
       });
     }
@@ -774,9 +808,9 @@ export class YouTubeMusicDataSource extends DataSource {
    */
   private resetMusicClients(): void {
     this.accountCandidateCache = null;
-    this.musicClientPromise = null;
-    this.webClientPromise = null;
-    this.downloadClientPromise = null;
+    this.invalidateClient("music");
+    this.invalidateClient("web");
+    this.invalidateClient("download");
   }
 
   /**
@@ -785,9 +819,9 @@ export class YouTubeMusicDataSource extends DataSource {
    */
   resetStaleClients(): void {
     logInternalInfo("YouTubeMusicDataSource.resetStaleClients dropping cached clients");
-    this.downloadClientPromise = null;
-    this.musicClientPromise = null;
-    this.webClientPromise = null;
+    this.invalidateClient("download");
+    this.invalidateClient("music");
+    this.invalidateClient("web");
     this.videoBasicInfoCache.clear();
     this.videoStreamDetailsCache.clear();
     lastResolvedClientByTrack.clear();
@@ -2914,8 +2948,8 @@ export class YouTubeMusicDataSource extends DataSource {
     this.musicAccountName = candidate.name ?? "YouTube Music";
     this.musicAccountArtworkUrl = candidate.artworkUrl ?? null;
     if (changed) {
-      this.musicClientPromise = null;
-      this.webClientPromise = null;
+      this.invalidateClient("music");
+      this.invalidateClient("web");
     }
     if (!cacheClient) {
       return this.createMusicClient(retrievePlayer);
@@ -6066,111 +6100,111 @@ export class YouTubeMusicDataSource extends DataSource {
       let streamContentLength: number | undefined = undefined;
 
       for (const label of effectiveOrder) {
-        try {
-          const yt = await this.getClient(label);
-          // Both download and music clients are attested with a PO token so playback streams
-          // do not get cut off with 403 after the first range chunk (~1 MiB / 128KB).
-          // Minting is stateless per track, so it runs immediately without locking.
-          const poToken =
-            (label === "download" || label === "music")
-              ? await mintPoToken(track.id)
-              : undefined;
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const hadCachedClient = this.hasFreshCachedClient(label);
+          try {
+            const yt = await this.getClient(label);
+            // Both download and music clients are attested with a PO token so playback streams
+            // do not get cut off with 403 after the first range chunk (~1 MiB / 128KB).
+            // Minting is stateless per track, so it runs immediately without locking.
+            const poToken =
+              (label === "download" || label === "music")
+                ? await mintPoToken(track.id)
+                : undefined;
 
-          // Network request to YouTube runs completely concurrently without blocking other tracks.
-          const info = await yt.getBasicInfo(track.id, poToken ? { po_token: poToken } : undefined);
+            // Network request to YouTube runs completely concurrently without blocking other tracks.
+            const info = await yt.getBasicInfo(track.id, poToken ? { po_token: poToken } : undefined);
 
-          const audioFormats = (info.streaming_data?.adaptive_formats ?? []).filter(
-            (candidate: any) => {
-              if (typeof candidate.mime_type !== "string" || !candidate.mime_type.startsWith("audio/")) {
-                return false;
-              }
-              const lowerMime = candidate.mime_type.toLowerCase();
-              // Skip surround formats (Dolby AC-3 / E-AC-3) unsupported by software decoders.
-              return !lowerMime.includes("ec-3") && !lowerMime.includes("ac-3");
-            },
-          );
-          const mp4Formats = audioFormats.filter((candidate: any) => {
-            const lowerMime = candidate.mime_type.toLowerCase();
-            return lowerMime.includes("audio/mp4") && (!isAndroid || !lowerMime.includes("opus"));
-          });
-          const webmFormats = audioFormats.filter(
-            (candidate: any) => candidate.mime_type.toLowerCase().includes("audio/webm"),
-          );
-          // On desktop Rust, pick the highest quality across both Opus (WebM) and high-bitrate AAC (MP4,
-          // e.g. 256 kbps itag 141) rather than discarding 256 kbps AAC for 130-160 kbps Opus.
-          // On Android (rodio/symphonia AAC-in-MP4 & MediaCodec), select the highest-bitrate AAC-in-MP4.
-          const isRust = usesRustAudioEngine();
-          const desktopPool = [...webmFormats, ...mp4Formats];
-          const candidates =
-            isRust && !isAndroid
-              ? (desktopPool.length > 0 ? desktopPool : audioFormats)
-              : (mp4Formats.length > 0 ? mp4Formats : (webmFormats.length > 0 ? webmFormats : audioFormats));
-          const format = selectFormatForQuality(
-            candidates as Array<{ bitrate?: number; audio_sample_rate?: number | string; mime_type?: string }>,
-            quality,
-          ) as (typeof candidates)[number] | undefined;
-          if (!format) {
-            const offered = (info.streaming_data?.adaptive_formats ?? [])
-              .map((candidate: any) => candidate.mime_type)
-              .filter(Boolean)
-              .slice(0, 8);
-            throw new Error(
-              `YouTube returned no playable audio format. Offered: ${offered.join(", ") || "none"}`,
+            const audioFormats = (info.streaming_data?.adaptive_formats ?? []).filter(
+              (candidate: any) => {
+                if (typeof candidate.mime_type !== "string" || !candidate.mime_type.startsWith("audio/")) {
+                  return false;
+                }
+                const lowerMime = candidate.mime_type.toLowerCase();
+                // Skip surround formats (Dolby AC-3 / E-AC-3) unsupported by software decoders.
+                return !lowerMime.includes("ec-3") && !lowerMime.includes("ac-3");
+              },
             );
-          }
-
-          // Micro-scoped lock: format.decipher touches yt.session.player.po_token and yt.session.po_token.
-          // The lock is held for <0.1ms (local JS decipher) rather than across network requests.
-          // CRITICAL: We MUST always clear po_token in a finally block so stale tokens are NEVER
-          // attached to subsequent tracks or watch requests, which causes 403 Forbidden after ~1 MB.
-          const decipheredUrl: string | null = await this.withDownloadLock(async () => {
-            try {
-              yt.session.po_token = poToken || undefined;
-              if (yt.session.player) {
-                yt.session.player.po_token = poToken || undefined;
-              }
-              return await format.decipher(yt.session.player);
-            } finally {
-              yt.session.po_token = undefined;
-              if (yt.session.player) {
-                yt.session.player.po_token = undefined;
-              }
+            const mp4Formats = audioFormats.filter((candidate: any) => {
+              const lowerMime = candidate.mime_type.toLowerCase();
+              return lowerMime.includes("audio/mp4") && (!isAndroid || !lowerMime.includes("opus"));
+            });
+            const webmFormats = audioFormats.filter(
+              (candidate: any) => candidate.mime_type.toLowerCase().includes("audio/webm"),
+            );
+            // On desktop Rust, pick the highest quality across both Opus (WebM) and high-bitrate AAC (MP4,
+            // e.g. 256 kbps itag 141) rather than discarding 256 kbps AAC for 130-160 kbps Opus.
+            // On Android (rodio/symphonia AAC-in-MP4 & MediaCodec), select the highest-bitrate AAC-in-MP4.
+            const isRust = usesRustAudioEngine();
+            const desktopPool = [...webmFormats, ...mp4Formats];
+            const candidates =
+              isRust && !isAndroid
+                ? (desktopPool.length > 0 ? desktopPool : audioFormats)
+                : (mp4Formats.length > 0 ? mp4Formats : (webmFormats.length > 0 ? webmFormats : audioFormats));
+            const format = selectFormatForQuality(
+              candidates as Array<{ bitrate?: number; audio_sample_rate?: number | string; mime_type?: string }>,
+              quality,
+            ) as (typeof candidates)[number] | undefined;
+            if (!format) {
+              const offered = (info.streaming_data?.adaptive_formats ?? [])
+                .map((candidate: any) => candidate.mime_type)
+                .filter(Boolean)
+                .slice(0, 8);
+              throw new Error(
+                `YouTube returned no playable audio format. Offered: ${offered.join(", ") || "none"}`,
+              );
             }
-          });
 
-          if (!decipheredUrl) {
-            throw new Error("YouTube returned an empty audio URL.");
-          }
+            // Micro-scoped lock: format.decipher touches yt.session.player.po_token and yt.session.po_token.
+            // The lock is held for <0.1ms (local JS decipher) rather than across network requests.
+            // CRITICAL: We MUST always clear po_token in a finally block so stale tokens are NEVER
+            // attached to subsequent tracks or watch requests, which causes 403 Forbidden after ~1 MB.
+            const decipheredUrl: string | null = await this.withDownloadLock(async () => {
+              try {
+                yt.session.po_token = poToken || undefined;
+                if (yt.session.player) {
+                  yt.session.player.po_token = poToken || undefined;
+                }
+                return await format.decipher(yt.session.player);
+              } finally {
+                yt.session.po_token = undefined;
+                if (yt.session.player) {
+                  yt.session.player.po_token = undefined;
+                }
+              }
+            });
 
-          streamUrl = decipheredUrl;
-          streamClient = label;
-          streamMimeType = (format as any).mime_type ?? "audio/webm; codecs=\"opus\"";
-          streamContentLength = (format as any).content_length
-            ? Number((format as any).content_length)
-            : undefined;
-          logInternalInfo("YouTubeMusicDataSource.getStreamData format selected", {
-            trackId: track.id,
-            client: label,
-            quality,
-            itag: (format as any).itag ?? null,
-            mimeType: streamMimeType,
-            bitrate: (format as any).bitrate ?? null,
-          });
-          break;
-        } catch (error) {
-          if (label === "download") {
-            this.downloadClientPromise = null;
-          } else if (label === "music") {
-            this.musicClientPromise = null;
-          } else if (label === "web") {
-            this.webClientPromise = null;
+            if (!decipheredUrl) {
+              throw new Error("YouTube returned an empty audio URL.");
+            }
+
+            streamUrl = decipheredUrl;
+            streamClient = label;
+            streamMimeType = (format as any).mime_type ?? "audio/webm; codecs=\"opus\"";
+            streamContentLength = (format as any).content_length
+              ? Number((format as any).content_length)
+              : undefined;
+            logInternalInfo("YouTubeMusicDataSource.getStreamData format selected", {
+              trackId: track.id,
+              client: label,
+              quality,
+              itag: (format as any).itag ?? null,
+              mimeType: streamMimeType,
+              bitrate: (format as any).bitrate ?? null,
+            });
+            break;
+          } catch (error) {
+            this.invalidateClient(label);
+            logInternalWarn("YouTubeMusicDataSource.getStreamData client failed", {
+              trackId: track.id,
+              client: label,
+              attempt: attempt + 1,
+              error: error instanceof Error ? error.message : String(error),
+            });
+            if (!hadCachedClient) break;
           }
-          logInternalWarn("YouTubeMusicDataSource.getStreamData client failed", {
-            trackId: track.id,
-            client: label,
-            error: error instanceof Error ? error.message : String(error),
-          });
         }
+        if (streamUrl) break;
       }
 
       if (!streamUrl) {

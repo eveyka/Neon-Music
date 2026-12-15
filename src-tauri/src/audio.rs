@@ -1333,28 +1333,33 @@ impl Engine {
         } else if self.fade.is_none() && self.decks[index].is_healthy() && !self.decks[index].sink.empty() {
             self.stalled_ticks = self.stalled_ticks.saturating_add(1);
             #[cfg(target_os = "android")]
-            if self.stalled_ticks >= 24 {
-                self.stalled_ticks = 0;
-                let cooldown_ok = self
-                    .last_stall_recovery_at
-                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(20));
-                if cooldown_ok {
-                    self.last_stall_recovery_at = Some(Instant::now());
-                    eprintln!(
-                        "[internal][tauri][warn] native_audio stalled track_id={} pos_ms={}, refreshing output device",
-                        track_id, pos_ms
-                    );
-                    if crate::background_queue::is_android_app_in_foreground() {
-                        notify_android_media_command("audioDeviceChanged");
-                    } else {
-                        let app_clone = self.app.clone();
-                        tauri::async_runtime::spawn(async move {
-                            crate::background_queue::handle_native_media_command(
-                                &app_clone,
-                                "audioDeviceChanged",
-                            )
-                            .await;
-                        });
+            {
+                // Stalls right at 0:00 after Command::Play indicate a dead AAudio sink; recover
+                // after ~2s (8 ticks) instead of waiting 6s (24 ticks) like mid-track stalls.
+                let stall_threshold = if pos_ms == 0 { 8 } else { 24 };
+                if self.stalled_ticks >= stall_threshold {
+                    self.stalled_ticks = 0;
+                    let cooldown_ok = self
+                        .last_stall_recovery_at
+                        .is_none_or(|t| t.elapsed() >= Duration::from_secs(20));
+                    if cooldown_ok {
+                        self.last_stall_recovery_at = Some(Instant::now());
+                        eprintln!(
+                            "[internal][tauri][warn] native_audio stalled track_id={} pos_ms={}, refreshing output device",
+                            track_id, pos_ms
+                        );
+                        if crate::background_queue::is_android_app_in_foreground() {
+                            notify_android_media_command("audioDeviceChanged");
+                        } else {
+                            let app_clone = self.app.clone();
+                            tauri::async_runtime::spawn(async move {
+                                crate::background_queue::handle_native_media_command(
+                                    &app_clone,
+                                    "audioDeviceChanged",
+                                )
+                                .await;
+                            });
+                        }
                     }
                 }
             }

@@ -6459,21 +6459,45 @@ fn proxy_redirect_policy() -> reqwest::redirect::Policy {
 
 static SHARED_PROXY_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 
-fn shared_proxy_client() -> Result<&'static reqwest::Client, CommandError> {
-    if let Some(client) = SHARED_PROXY_CLIENT.get() {
-        return Ok(client);
-    }
-    let client = reqwest::Client::builder()
+fn build_proxy_client(local_address: Option<IpAddr>) -> Result<reqwest::Client, CommandError> {
+    let mut builder = reqwest::Client::builder()
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36")
         .connect_timeout(Duration::from_secs(10))
         .tcp_keepalive(Duration::from_secs(15))
         .pool_idle_timeout(Duration::from_secs(25))
         .pool_max_idle_per_host(4)
-        .redirect(proxy_redirect_policy())
-        .build()
-        .map_err(|error| CommandError {
-            message: format!("HTTP client creation failed: {error}"),
-        })?;
+        .redirect(proxy_redirect_policy());
+    if let Some(addr) = local_address {
+        builder = builder.local_address(addr);
+    }
+    builder.build().map_err(|error| CommandError {
+        message: format!("HTTP client creation failed: {error}"),
+    })
+}
+
+fn build_proxy_request(
+    client: &reqwest::Client,
+    method: reqwest::Method,
+    url: &str,
+    timeout: Duration,
+    headers: &HashMap<String, String>,
+    body_bytes: Option<&[u8]>,
+) -> reqwest::RequestBuilder {
+    let mut request = client.request(method, url).timeout(timeout);
+    for (key, value) in headers {
+        request = request.header(key, value);
+    }
+    if let Some(bytes) = body_bytes {
+        request = request.body(bytes.to_vec());
+    }
+    request
+}
+
+fn shared_proxy_client() -> Result<&'static reqwest::Client, CommandError> {
+    if let Some(client) = SHARED_PROXY_CLIENT.get() {
+        return Ok(client);
+    }
+    let client = build_proxy_client(None)?;
     let _ = SHARED_PROXY_CLIENT.set(client);
     SHARED_PROXY_CLIENT.get().ok_or_else(|| CommandError {
         message: "HTTP client initialization failed".to_string(),
@@ -6580,36 +6604,22 @@ async fn proxy_http_request(
         .map(Duration::from_millis)
         .unwrap_or(Duration::from_secs(20));
 
+    let local_address = signed_googlevideo_local_address(&request_url);
     let owned_client: Option<reqwest::Client>;
-    let client = if let Some(local_address) = signed_googlevideo_local_address(&request_url) {
+    let client = if let Some(addr) = local_address {
         eprintln!(
             "[internal][tauri][info] proxy_http_request forcing signed IP family url={} family={}",
             request_target,
-            if local_address.is_ipv6() { "ipv6" } else { "ipv4" }
+            if addr.is_ipv6() { "ipv6" } else { "ipv4" }
         );
-        let built = reqwest::Client::builder()
-            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36")
-            .connect_timeout(Duration::from_secs(10))
-            .tcp_keepalive(Duration::from_secs(15))
-            .redirect(proxy_redirect_policy())
-            .local_address(local_address)
-            .build()
-            .map_err(|error| CommandError {
-                message: format!("HTTP client creation failed: {error}"),
-            })?;
-        owned_client = Some(built);
+        owned_client = Some(build_proxy_client(Some(addr))?);
         owned_client.as_ref().unwrap()
     } else {
         shared_proxy_client()?
     };
-    let mut request = client.request(method, &input.url).timeout(timeout);
 
-    for (key, value) in &input.headers {
-        request = request.header(key, value);
-    }
-
-    if let Some(body_base64) = input.body_base64 {
-        let bytes = STANDARD.decode(body_base64).map_err(|error| {
+    let body_bytes = match input.body_base64 {
+        Some(body_base64) => Some(STANDARD.decode(body_base64).map_err(|error| {
             eprintln!(
                 "[internal][tauri][error] proxy_http_request body decode failed url={} error={}",
                 request_target, error
@@ -6617,24 +6627,66 @@ async fn proxy_http_request(
             CommandError {
                 message: format!("invalid body encoding: {error}"),
             }
-        })?;
-        request = request.body(bytes);
-    }
+        })?),
+        None => None,
+    };
 
-    let response = request.send().await.map_err(|error| {
-        // reqwest's own Display is just the top-level "error sending request for url" wrapper —
-        // the actual cause (DNS failure, TLS handshake, connection refused/reset) lives in the
-        // source chain underneath it and was getting dropped, leaving every network failure
-        // indistinguishable in the log from every other one.
-        eprintln!(
-            "[internal][tauri][error] proxy_http_request request failed url={} error={}",
-            request_target,
-            error_cause_chain(&error)
-        );
-        CommandError {
-            message: format!("request failed: {}", error_cause_chain(&error)),
+    let response = match build_proxy_request(
+        client,
+        method.clone(),
+        &input.url,
+        timeout,
+        &input.headers,
+        body_bytes.as_deref(),
+    )
+    .send()
+    .await
+    {
+        Ok(resp) => resp,
+        Err(error) if error.is_connect() || error.is_request() || error.is_timeout() => {
+            eprintln!(
+                "[internal][tauri][warn] proxy_http_request transient error, retrying with fresh client url={} error={}",
+                request_target,
+                error_cause_chain(&error)
+            );
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let fresh_client = build_proxy_client(local_address)?;
+            build_proxy_request(
+                &fresh_client,
+                method.clone(),
+                &input.url,
+                timeout,
+                &input.headers,
+                body_bytes.as_deref(),
+            )
+            .send()
+            .await
+            .map_err(|retry_error| {
+                eprintln!(
+                    "[internal][tauri][error] proxy_http_request retry failed url={} error={}",
+                    request_target,
+                    error_cause_chain(&retry_error)
+                );
+                CommandError {
+                    message: format!("request failed: {}", error_cause_chain(&retry_error)),
+                }
+            })?
         }
-    })?;
+        Err(error) => {
+            // reqwest's own Display is just the top-level "error sending request for url" wrapper —
+            // the actual cause (DNS failure, TLS handshake, connection refused/reset) lives in the
+            // source chain underneath it and was getting dropped, leaving every network failure
+            // indistinguishable in the log from every other one.
+            eprintln!(
+                "[internal][tauri][error] proxy_http_request request failed url={} error={}",
+                request_target,
+                error_cause_chain(&error)
+            );
+            return Err(CommandError {
+                message: format!("request failed: {}", error_cause_chain(&error)),
+            });
+        }
+    };
 
     let status = response.status().as_u16();
     let mut headers = HashMap::new();
