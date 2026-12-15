@@ -23,6 +23,16 @@ const LOCK_SETTLE_BEFORE_PLAY_MS = 150;
 const LOCK_MIN_REVEAL_MS = 420;
 const REEL_EASE: [number, number, number, number] = [0.16, 1, 0.3, 1];
 
+function triggerHaptic(pattern: number | number[]): void {
+  try {
+    if (typeof navigator !== "undefined") {
+      navigator.vibrate?.(pattern);
+    }
+  } catch {
+    // Ignore unsupported or blocked vibration calls
+  }
+}
+
 function getTrackPosterUrl(track: Track): string | undefined {
   const raw = track.artworkUrl?.trim();
   if (raw) return raw;
@@ -157,6 +167,7 @@ export const SurpriseMeCard = memo(function SurpriseMeCard({
     if (reelSettledRef.current || !isMountedRef.current || !winnerTrack) return;
     reelSettledRef.current = true;
     clearAllTimers();
+    triggerHaptic([12, 24, 16]);
     setPhase("locked");
     finishRollAfterSettle(winnerTrack, false);
   }, [clearAllTimers, finishRollAfterSettle, winnerTrack]);
@@ -166,6 +177,7 @@ export const SurpriseMeCard = memo(function SurpriseMeCard({
     rollInFlightRef.current = true;
     reelSettledRef.current = false;
     clearAllTimers();
+    triggerHaptic(10);
 
     const activeId = getPlayerState().currentTrack?.id;
     const { winner, reel } = buildReelSequence(tracks, activeId, recentWinnerIdsRef.current);
@@ -177,6 +189,7 @@ export const SurpriseMeCard = memo(function SurpriseMeCard({
 
     if (prefersReducedMotion || tracks.length === 1) {
       reelSettledRef.current = true;
+      triggerHaptic([12, 24, 16]);
       setPhase("locked");
       finishRollAfterSettle(winner, true);
       return;
@@ -188,6 +201,7 @@ export const SurpriseMeCard = memo(function SurpriseMeCard({
     const fallbackTimer = window.setTimeout(() => {
       if (reelSettledRef.current || !isMountedRef.current) return;
       reelSettledRef.current = true;
+      triggerHaptic([12, 24, 16]);
       setPhase("locked");
       finishRollAfterSettle(winner, false);
     }, SHUFFLE_DURATION_MS + 120);
@@ -212,38 +226,43 @@ export const SurpriseMeCard = memo(function SurpriseMeCard({
         phase === "locked"
           ? "border-primary/60 shadow-[0_20px_50px_rgba(0,0,0,0.85)]"
           : "border-white/[0.1] hover:border-white/[0.24]",
-        "select-none cursor-pointer text-left transition-[transform,border-color,box-shadow] duration-300 ease-out will-change-transform",
+        "select-none cursor-pointer text-left transition-transform duration-300 ease-out will-change-transform",
         "active:scale-[0.985] disabled:cursor-default",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
         className,
       )}
     >
-      {/* Atmospheric Blurred Cover Backdrop */}
-      {backdropTrack && (
-        <div
-          className={cn(
-            "pointer-events-none absolute inset-0 transition-[transform,opacity] duration-500 ease-out will-change-transform",
-            phase === "idle" && "opacity-50 scale-115 group-hover/surprise:opacity-65 group-hover/surprise:scale-120",
-            phase === "shuffling" && "opacity-45 scale-120",
-            phase === "locked" && "opacity-75 scale-110",
-          )}
-        >
-          <TrackArtwork
-            artworkUrl={backdropPoster}
-            size={360}
-            loading="eager"
-            retryOnError
-            variant="album"
-            className="size-full object-cover blur-2xl"
-          />
-        </div>
-      )}
+      {/* Ambient Cross-Fading Blurred Cover Backdrop (GPU opacity + transform only) */}
+      <AnimatePresence initial={false}>
+        {backdropTrack && (
+          <motion.div
+            key={backdropTrack.id}
+            initial={{ opacity: 0, scale: 1.18 }}
+            animate={{
+              opacity: phase === "locked" ? 0.78 : phase === "shuffling" ? 0.48 : 0.55,
+              scale: phase === "locked" ? 1.1 : phase === "shuffling" ? 1.2 : 1.15,
+            }}
+            exit={{ opacity: 0, transition: { duration: 0.3, ease: "easeOut" } }}
+            transition={{ duration: 0.4, ease: "easeOut" }}
+            className="pointer-events-none absolute inset-0 will-change-transform"
+          >
+            <TrackArtwork
+              artworkUrl={backdropPoster}
+              size={360}
+              loading="eager"
+              retryOnError
+              variant="album"
+              className="size-full object-cover blur-2xl"
+            />
+          </motion.div>
+        )}
+      </AnimatePresence>
 
-      {/* Frosted Scrims + Primary Accent Glow */}
+      {/* Deep Vignette Scrim + Radial Primary Spotlight + Top 1px Specular Highlight */}
       <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/95 via-black/55 to-black/40" />
       <div
         className={cn(
-          "pointer-events-none absolute inset-0 transition-opacity duration-500",
+          "pointer-events-none absolute inset-0 transition-opacity duration-500 will-change-[opacity]",
           "bg-[radial-gradient(circle_at_50%_48%,hsl(var(--primary)/0.28)_0%,transparent_64%)]",
           phase === "idle" ? "opacity-55 group-hover/surprise:opacity-95" : "opacity-100",
         )}
@@ -268,7 +287,7 @@ export const SurpriseMeCard = memo(function SurpriseMeCard({
 
           <span
             className={cn(
-              "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold border backdrop-blur-md transition-all duration-300 shrink-0",
+              "inline-flex items-center justify-center rounded-full px-2.5 py-1 text-[11px] font-semibold border backdrop-blur-md shrink-0 overflow-hidden",
               phase === "locked"
                 ? "bg-primary text-primary-foreground border-primary shadow-md"
                 : phase === "shuffling"
@@ -276,18 +295,52 @@ export const SurpriseMeCard = memo(function SurpriseMeCard({
                   : "bg-white/[0.1] text-white/85 border-white/15",
             )}
           >
-            {phase === "shuffling" && (
-              <span className="size-1.5 rounded-full bg-primary animate-pulse" />
-            )}
-            {phase === "shuffling"
-              ? "Picking…"
-              : phase === "locked"
-                ? "Playing"
-                : `${tracks.length} tracks`}
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.span
+                key={phase}
+                initial={{ opacity: 0, y: 4, scale: 0.94 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: -4, scale: 0.94 }}
+                transition={{ duration: 0.16, ease: "easeOut" }}
+                className="inline-flex items-center gap-1.5 will-change-transform"
+              >
+                {phase === "shuffling" && (
+                  <span className="size-1.5 rounded-full bg-primary animate-pulse" />
+                )}
+                {phase === "locked" && (
+                  <span aria-hidden="true" className="inline-flex items-end gap-[2px] h-2.5">
+                    {[0, 1, 2].map((bar) => (
+                      <motion.span
+                        key={bar}
+                        animate={
+                          prefersReducedMotion
+                            ? { scaleY: 0.8 }
+                            : { scaleY: [0.35, 1, 0.45, 0.9, 0.35] }
+                        }
+                        transition={{
+                          duration: 0.68,
+                          repeat: Infinity,
+                          delay: bar * 0.14,
+                          ease: "easeInOut",
+                        }}
+                        className="w-[2px] h-full rounded-full bg-current origin-bottom will-change-transform"
+                      />
+                    ))}
+                  </span>
+                )}
+                <span>
+                  {phase === "shuffling"
+                    ? "Picking…"
+                    : phase === "locked"
+                      ? "Playing"
+                      : `${tracks.length} tracks`}
+                </span>
+              </motion.span>
+            </AnimatePresence>
           </span>
         </div>
 
-        {/* Center Stage: Bigger Fanned Song Deck (Idle) <-> Smooth Large-Card Reel (Shuffling/Locked) */}
+        {/* Center Stage: Upgraded 3D Fanned Deck (Idle) <-> Spotlight Lens Reel (Shuffling/Locked) */}
         <div className="relative flex-1 min-h-[204px] my-1 overflow-hidden">
           <AnimatePresence initial={false}>
             {phase === "idle" ? (
@@ -297,14 +350,14 @@ export const SurpriseMeCard = memo(function SurpriseMeCard({
                 animate={{ opacity: 1, scale: 1 }}
                 exit={{ opacity: 0, scale: 0.94, transition: { duration: 0.14, ease: "easeOut" } }}
                 transition={{ duration: 0.24, ease: "easeOut" }}
-                className="absolute inset-0 flex items-center justify-center"
+                className="absolute inset-0 flex items-center justify-center will-change-transform"
               >
                 {/* Left Fanned Card */}
                 {deckTracks[1] && (
                   <div
                     className={cn(
-                      "absolute size-[138px] sm:size-[152px] rounded-2xl overflow-hidden border border-white/15 shadow-xl bg-neutral-900",
-                      "-translate-x-10 sm:-translate-x-12 -rotate-9 scale-[0.9] opacity-75 transition-all duration-300 ease-out will-change-transform",
+                      "absolute size-[138px] sm:size-[152px] rounded-2xl overflow-hidden border border-white/15 ring-1 ring-inset ring-white/15 shadow-xl bg-neutral-900",
+                      "-translate-x-10 sm:-translate-x-12 -rotate-9 scale-[0.9] opacity-75 transition-[transform,opacity] duration-300 ease-out will-change-transform",
                       "group-hover/surprise:-translate-x-13 sm:group-hover/surprise:-translate-x-15 group-hover/surprise:-rotate-12 group-hover/surprise:opacity-90",
                     )}
                   >
@@ -316,7 +369,7 @@ export const SurpriseMeCard = memo(function SurpriseMeCard({
                       variant="album"
                       className="size-full object-cover"
                     />
-                    <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/45 via-transparent to-transparent" />
+                    <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-transparent" />
                   </div>
                 )}
 
@@ -324,8 +377,8 @@ export const SurpriseMeCard = memo(function SurpriseMeCard({
                 {deckTracks[2] && (
                   <div
                     className={cn(
-                      "absolute size-[138px] sm:size-[152px] rounded-2xl overflow-hidden border border-white/15 shadow-xl bg-neutral-900",
-                      "translate-x-10 sm:translate-x-12 rotate-9 scale-[0.9] opacity-75 transition-all duration-300 ease-out will-change-transform",
+                      "absolute size-[138px] sm:size-[152px] rounded-2xl overflow-hidden border border-white/15 ring-1 ring-inset ring-white/15 shadow-xl bg-neutral-900",
+                      "translate-x-10 sm:translate-x-12 rotate-9 scale-[0.9] opacity-75 transition-[transform,opacity] duration-300 ease-out will-change-transform",
                       "group-hover/surprise:translate-x-13 sm:group-hover/surprise:translate-x-15 group-hover/surprise:rotate-12 group-hover/surprise:opacity-90",
                     )}
                   >
@@ -337,7 +390,7 @@ export const SurpriseMeCard = memo(function SurpriseMeCard({
                       variant="album"
                       className="size-full object-cover"
                     />
-                    <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/45 via-transparent to-transparent" />
+                    <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-transparent" />
                   </div>
                 )}
 
@@ -345,7 +398,7 @@ export const SurpriseMeCard = memo(function SurpriseMeCard({
                 {deckTracks[0] && (
                   <div
                     className={cn(
-                      "relative z-10 size-[164px] sm:size-[180px] rounded-2xl overflow-hidden border border-white/25 shadow-[0_20px_44px_rgba(0,0,0,0.75)] bg-neutral-900",
+                      "relative z-10 size-[164px] sm:size-[180px] rounded-2xl overflow-hidden border border-white/25 ring-1 ring-inset ring-white/20 shadow-[0_20px_44px_rgba(0,0,0,0.75)] bg-neutral-900",
                       "transition-transform duration-300 ease-out will-change-transform group-hover/surprise:scale-[1.04]",
                     )}
                   >
@@ -357,16 +410,21 @@ export const SurpriseMeCard = memo(function SurpriseMeCard({
                       variant="album"
                       className="size-full object-cover"
                     />
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent" />
+                    <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/80 via-black/15 to-transparent" />
                     <div className="absolute inset-0 flex items-center justify-center">
-                      <div className="size-12 rounded-full bg-black/55 backdrop-blur-md border border-white/30 text-white flex items-center justify-center shadow-xl transition-all duration-300 group-hover/surprise:scale-110 group-hover/surprise:bg-primary group-hover/surprise:text-primary-foreground group-hover/surprise:border-primary">
+                      <div className="size-12 rounded-full bg-black/55 backdrop-blur-md border border-white/30 ring-1 ring-inset ring-white/20 text-white flex items-center justify-center shadow-xl transition-transform duration-300 ease-out will-change-transform group-hover/surprise:scale-110 group-active/surprise:scale-95 group-hover/surprise:bg-primary group-hover/surprise:text-primary-foreground group-hover/surprise:border-primary">
                         <ShuffleActiveIcon size={20} />
                       </div>
                     </div>
-                    <div className="absolute inset-x-2.5 bottom-2 text-center">
-                      <p className="truncate text-[11px] font-semibold text-white/95 drop-shadow">
-                        {deckTracks[0].title}
-                      </p>
+                    <div className="absolute inset-x-2 bottom-2">
+                      <div className="rounded-xl bg-black/65 ring-1 ring-inset ring-white/15 px-2.5 py-1 text-center">
+                        <p className="truncate text-[11px] font-semibold text-white leading-tight">
+                          {deckTracks[0].title}
+                        </p>
+                        <p className="truncate text-[10px] text-white/70 leading-tight mt-0.5">
+                          {deckTracks[0].artist}
+                        </p>
+                      </div>
                     </div>
                   </div>
                 )}
@@ -379,7 +437,7 @@ export const SurpriseMeCard = memo(function SurpriseMeCard({
                 exit={{ opacity: 0, scale: 0.96, transition: { duration: 0.16, ease: "easeOut" } }}
                 transition={{ duration: 0.18, ease: "easeOut" }}
                 style={{ height: REEL_ROW_HEIGHT }}
-                className="absolute inset-x-0 top-1/2 -translate-y-1/2 overflow-hidden [mask-image:linear-gradient(to_bottom,transparent_0%,black_10%,black_90%,transparent_100%)]"
+                className="absolute inset-x-0 top-1/2 -translate-y-1/2 overflow-hidden [mask-image:linear-gradient(to_bottom,transparent_0%,black_10%,black_90%,transparent_100%)] will-change-transform"
               >
                 <motion.div
                   initial={{ y: 0 }}
@@ -403,13 +461,17 @@ export const SurpriseMeCard = memo(function SurpriseMeCard({
                         className="w-full flex items-center justify-center px-0.5"
                       >
                         <motion.div
-                          animate={isWinnerRow ? { scale: [0.98, 1.02, 1] } : { scale: 1 }}
-                          transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
-                          className={cn(
-                            "w-full h-[184px] flex items-center gap-3.5 rounded-2xl p-3 sm:p-3.5 border transition-[background-color,border-color,box-shadow] duration-300 will-change-transform",
+                          animate={isWinnerRow ? { scale: [0.97, 1.025, 1] } : { scale: 1 }}
+                          transition={
                             isWinnerRow
-                              ? "bg-black/85 border-primary/85 shadow-[0_16px_36px_rgba(0,0,0,0.75)]"
-                              : "bg-neutral-900/85 border-white/15",
+                              ? { type: "spring", stiffness: 360, damping: 22 }
+                              : { duration: 0.15 }
+                          }
+                          className={cn(
+                            "w-full h-[184px] flex items-center gap-3.5 rounded-2xl p-3 sm:p-3.5 border will-change-transform",
+                            isWinnerRow
+                              ? "bg-black/88 border-primary/80 shadow-[0_16px_36px_rgba(0,0,0,0.75)]"
+                              : "bg-neutral-900/88 border-white/15",
                           )}
                         >
                           <div className="relative size-[120px] sm:size-[132px] shrink-0 rounded-xl overflow-hidden ring-1 ring-white/20 shadow-lg bg-neutral-900">
@@ -440,6 +502,20 @@ export const SurpriseMeCard = memo(function SurpriseMeCard({
                     );
                   })}
                 </motion.div>
+
+                {/* Center Spotlight Focus Lens + Left/Right Indicator Notches */}
+                <div
+                  aria-hidden="true"
+                  className={cn(
+                    "pointer-events-none absolute inset-x-0.5 top-1/2 -translate-y-1/2 h-[184px] rounded-2xl border transition-opacity duration-200 will-change-[opacity]",
+                    phase === "locked"
+                      ? "border-primary/70 shadow-[0_0_24px_hsl(var(--primary)/0.28)] opacity-100"
+                      : "border-primary/50 shadow-[0_0_18px_hsl(var(--primary)/0.2)] opacity-90",
+                  )}
+                >
+                  <span className="absolute -left-0.5 top-1/2 -translate-y-1/2 h-6 w-1 rounded-full bg-primary shadow-[0_0_8px_hsl(var(--primary)/0.85)]" />
+                  <span className="absolute -right-0.5 top-1/2 -translate-y-1/2 h-6 w-1 rounded-full bg-primary shadow-[0_0_8px_hsl(var(--primary)/0.85)]" />
+                </div>
               </motion.div>
             )}
           </AnimatePresence>
