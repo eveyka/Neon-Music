@@ -19,6 +19,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.sha }}
+  cancel-in-progress: true
+
 jobs:
   prepare:
     name: Resolve release
@@ -359,10 +363,18 @@ jobs:
       - name: Upload Android APKs to GitHub Release
         shell: bash
         run: |
+          set -euo pipefail
           for apk in dist-apks/*.apk; do
             if [ -f "$apk" ]; then
               echo "Uploading $apk to release $RELEASE_TAG"
-              gh release upload "$RELEASE_TAG" "$apk" --clobber
+              attempt=1
+              until gh release upload "$RELEASE_TAG" "$apk" --clobber; do
+                if [ "$attempt" -ge 3 ]; then
+                  exit 1
+                fi
+                attempt=$((attempt + 1))
+                sleep 3
+              done
             fi
           done
         env:
@@ -442,10 +454,18 @@ jobs:
       - name: Upload iOS Assets to GitHub Release
         shell: bash
         run: |
+          set -euo pipefail
           for item in dist-ios/*; do
             if [ -f "$item" ]; then
               echo "Uploading $item to release $RELEASE_TAG"
-              gh release upload "$RELEASE_TAG" "$item" --clobber
+              attempt=1
+              until gh release upload "$RELEASE_TAG" "$item" --clobber; do
+                if [ "$attempt" -ge 3 ]; then
+                  exit 1
+                fi
+                attempt=$((attempt + 1))
+                sleep 3
+              done
             fi
           done
         env:
