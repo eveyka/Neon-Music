@@ -199,6 +199,7 @@ impl Seek for BufferReader {
  * have no such failure mode and pass `None`.
  */
 pub(crate) type DeckHealth = Arc<dyn Fn() -> bool + Send + Sync>;
+pub(crate) type DeckNetworkWait = Arc<dyn Fn() -> bool + Send + Sync>;
 pub(crate) type DeckPromote = Arc<dyn Fn() + Send + Sync>;
 
 struct Deck {
@@ -206,21 +207,39 @@ struct Deck {
     track_id: Option<String>,
     duration_sec: f64,
     health: Option<DeckHealth>,
+    waiting_on_network: Option<DeckNetworkWait>,
     on_promote: Option<DeckPromote>,
 }
 
 impl Deck {
+    fn empty(sink: Player) -> Self {
+        Self {
+            sink,
+            track_id: None,
+            duration_sec: 0.0,
+            health: None,
+            waiting_on_network: None,
+            on_promote: None,
+        }
+    }
+
     fn clear(&mut self) {
         self.sink.stop();
         self.track_id = None;
         self.duration_sec = 0.0;
         self.health = None;
+        self.waiting_on_network = None;
         self.on_promote = None;
     }
 
     /// False only when a probe exists and says the source is broken. No probe means healthy.
     fn is_healthy(&self) -> bool {
         self.health.as_ref().is_none_or(|probe| probe())
+    }
+
+    /// True while a stream buffer is still downloading from the network.
+    fn is_waiting_on_network(&self) -> bool {
+        self.waiting_on_network.as_ref().is_some_and(|probe| probe())
     }
 }
 
@@ -240,6 +259,7 @@ struct PendingStandby {
     source: BoxedSource,
     duration: f64,
     health: Option<DeckHealth>,
+    waiting_on_network: Option<DeckNetworkWait>,
     on_promote: Option<DeckPromote>,
     reply: Sender<Result<f64, String>>,
 }
@@ -255,6 +275,7 @@ pub(crate) enum Command {
         standby: bool,
         /// See `DeckHealth`. `None` for sources that cannot fail mid-playback.
         health: Option<DeckHealth>,
+        waiting_on_network: Option<DeckNetworkWait>,
         on_promote: Option<DeckPromote>,
         reply: Sender<Result<f64, String>>,
     },
@@ -744,20 +765,8 @@ fn run(
         }
     };
     let decks = [
-        Deck {
-            sink: Player::connect_new(stream.mixer()),
-            track_id: None,
-            duration_sec: 0.0,
-            health: None,
-            on_promote: None,
-        },
-        Deck {
-            sink: Player::connect_new(stream.mixer()),
-            track_id: None,
-            duration_sec: 0.0,
-            health: None,
-            on_promote: None,
-        },
+        Deck::empty(Player::connect_new(stream.mixer())),
+        Deck::empty(Player::connect_new(stream.mixer())),
     ];
     for deck in &decks {
         deck.sink.pause();
@@ -854,20 +863,8 @@ impl Engine {
         }
         let stream = open_device_sink(None)?;
         let decks = [
-            Deck {
-                sink: Player::connect_new(stream.mixer()),
-                track_id: None,
-                duration_sec: 0.0,
-                health: None,
-                on_promote: None,
-            },
-            Deck {
-                sink: Player::connect_new(stream.mixer()),
-                track_id: None,
-                duration_sec: 0.0,
-                health: None,
-                on_promote: None,
-            },
+            Deck::empty(Player::connect_new(stream.mixer())),
+            Deck::empty(Player::connect_new(stream.mixer())),
         ];
         for deck in &decks {
             deck.sink.pause();
@@ -892,6 +889,7 @@ impl Engine {
             deck.track_id = Some(pending.track_id);
             deck.duration_sec = pending.duration;
             deck.health = pending.health;
+            deck.waiting_on_network = pending.waiting_on_network;
             deck.on_promote = pending.on_promote;
             let _ = pending.reply.send(Ok(pending.duration));
         }
@@ -907,6 +905,7 @@ impl Engine {
                 decoded_duration_sec,
                 standby,
                 health,
+                waiting_on_network,
                 on_promote,
                 reply,
             } => {
@@ -931,6 +930,7 @@ impl Engine {
                         source,
                         duration,
                         health,
+                        waiting_on_network,
                         on_promote,
                         reply,
                     });
@@ -961,6 +961,7 @@ impl Engine {
                 deck.track_id = Some(track_id);
                 deck.duration_sec = duration;
                 deck.health = health;
+                deck.waiting_on_network = waiting_on_network;
                 deck.on_promote = on_promote;
 
                 if !standby {
@@ -1168,20 +1169,8 @@ impl Engine {
                 match open_device_sink(id.as_deref()) {
                     Ok(stream) => {
                         let decks = [
-                            Deck {
-                                sink: Player::connect_new(stream.mixer()),
-                                track_id: None,
-                                duration_sec: 0.0,
-                                health: None,
-                                on_promote: None,
-                            },
-                            Deck {
-                                sink: Player::connect_new(stream.mixer()),
-                                track_id: None,
-                                duration_sec: 0.0,
-                                health: None,
-                                on_promote: None,
-                            },
+                            Deck::empty(Player::connect_new(stream.mixer())),
+                            Deck::empty(Player::connect_new(stream.mixer())),
                         ];
                         for deck in &decks {
                             deck.sink.pause();
@@ -1198,20 +1187,8 @@ impl Engine {
                         if id.is_some() {
                             if let Ok(fallback_stream) = open_device_sink(None) {
                                 let decks = [
-                                    Deck {
-                                        sink: Player::connect_new(fallback_stream.mixer()),
-                                        track_id: None,
-                                        duration_sec: 0.0,
-                                        health: None,
-                                        on_promote: None,
-                                    },
-                                    Deck {
-                                        sink: Player::connect_new(fallback_stream.mixer()),
-                                        track_id: None,
-                                        duration_sec: 0.0,
-                                        health: None,
-                                        on_promote: None,
-                                    },
+                                    Deck::empty(Player::connect_new(fallback_stream.mixer())),
+                                    Deck::empty(Player::connect_new(fallback_stream.mixer())),
                                 ];
                                 for deck in &decks {
                                     deck.sink.pause();
@@ -1330,7 +1307,11 @@ impl Engine {
         if pos_ms != self.last_pos_ms {
             self.last_pos_ms = pos_ms;
             self.stalled_ticks = 0;
-        } else if self.fade.is_none() && self.decks[index].is_healthy() && !self.decks[index].sink.empty() {
+        } else if self.fade.is_none()
+            && self.decks[index].is_healthy()
+            && !self.decks[index].sink.empty()
+            && !(pos_ms > 0 && self.decks[index].is_waiting_on_network())
+        {
             self.stalled_ticks = self.stalled_ticks.saturating_add(1);
             #[cfg(target_os = "android")]
             {

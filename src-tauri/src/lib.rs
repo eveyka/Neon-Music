@@ -3109,6 +3109,14 @@ impl MediaBufferHandle {
             self.notify.notify_all();
         }
     }
+
+    /// True while a stream buffer is still downloading from the network.
+    pub(crate) fn is_waiting_on_network(&self) -> bool {
+        self.inner
+            .lock()
+            .map(|guard| !guard.failed && guard.contiguous_len() < guard.total)
+            .unwrap_or(false)
+    }
 }
 
 /// Cloned per request so the handler can release the map lock before it waits on bytes.
@@ -3906,15 +3914,16 @@ const AUDIO_MIN_CHUNK_BYTES: u64 = 512 * 1024;
  * like the others meant ~700 KB before the first note; this is enough to decode a header.
  */
 const AUDIO_HEAD_CHUNK_BYTES: usize = 96 * 1024;
-const AUDIO_TAIL_CHUNK_BYTES: usize = 512 * 1024;
+const AUDIO_TAIL_CHUNK_BYTES: usize = 2 * 1024 * 1024;
 
 /**
  * Splits a playback body into sequential ranges: a small 96 KB head for instant playback start,
- * followed by 512 KB sequential tail slices fetched one at a time.
+ * followed by 2 MiB sequential tail slices fetched one at a time.
  *
  * Playback still never fans out concurrently (googlevideo refuses parallel ranges on the same
- * session), while keeping tail ranges at 512 KB lets a brief mobile network hiccup retry just
- * one slice instead of discarding a multi-megabyte body transfer.
+ * session), while keeping tail ranges at 2 MiB completes a typical 4-8 MB song in 2-4
+ * sequential requests instead of 10-16 tiny round-trips, and interrupted chunks resume from
+ * their received byte offset.
  */
 fn playback_ranges(total: usize) -> Vec<(usize, usize)> {
     if total == 0 {
@@ -4737,8 +4746,8 @@ async fn fill_media_buffer(
             return;
         }
 
-        let ranged = audio_url_with_range(&url, start as u64, end as u64);
         let expected_bytes = end.saturating_sub(start) + 1;
+        let mut received_chunk_bytes = 0usize;
         let mut backoff = PLAYBACK_RETRY_BACKOFF;
         let mut last_error: CommandError = cache_error("range never attempted");
         let mut success = false;
@@ -4751,11 +4760,14 @@ async fn fill_media_buffer(
             if attempt > 0 {
                 tokio::time::sleep(backoff).await;
                 backoff *= 2;
-                if let Ok(mut guard) = buffer.lock() {
-                    guard.clear_chunk(index);
-                    buffer.notify_all();
-                }
             }
+
+            let req_start = start.saturating_add(received_chunk_bytes);
+            if req_start > end {
+                success = true;
+                break;
+            }
+            let ranged = audio_url_with_range(&url, req_start as u64, end as u64);
 
             match tokio::time::timeout(
                 Duration::from_secs(20),
@@ -4765,7 +4777,6 @@ async fn fill_media_buffer(
             {
                 Ok(Ok(mut response)) if response.status().is_success() => {
                     let mut stream_succeeded = false;
-                    let mut received_chunk_bytes = 0usize;
                     loop {
                         if fill_superseded(slot, &buffer) || buffer.lock().map(|g| g.failed).unwrap_or(true) {
                             fail(&buffer);
@@ -4773,10 +4784,14 @@ async fn fill_media_buffer(
                         }
                         match tokio::time::timeout(Duration::from_secs(15), response.chunk()).await {
                             Ok(Ok(Some(chunk_bytes))) => {
-                                received_chunk_bytes += chunk_bytes.len();
-                                if let Ok(mut guard) = buffer.lock() {
-                                    guard.append_chunk_bytes(index, &chunk_bytes);
-                                    buffer.notify_all();
+                                let remaining = expected_bytes.saturating_sub(received_chunk_bytes);
+                                let slice = &chunk_bytes[..chunk_bytes.len().min(remaining)];
+                                if !slice.is_empty() {
+                                    received_chunk_bytes += slice.len();
+                                    if let Ok(mut guard) = buffer.lock() {
+                                        guard.append_chunk_bytes(index, slice);
+                                        buffer.notify_all();
+                                    }
                                 }
                             }
                             Ok(Ok(None)) => {
@@ -4795,22 +4810,29 @@ async fn fill_media_buffer(
                     }
 
                     if !stream_succeeded {
+                        if received_chunk_bytes == 0 {
+                            if let Ok(mut guard) = buffer.lock() {
+                                guard.clear_chunk(index);
+                                buffer.notify_all();
+                            }
+                        }
+                        continue;
+                    }
+                    if received_chunk_bytes == 0 {
+                        last_error = cache_error(format!(
+                            "incomplete audio range (0/{expected_bytes} bytes)"
+                        ));
                         if let Ok(mut guard) = buffer.lock() {
                             guard.clear_chunk(index);
                             buffer.notify_all();
                         }
                         continue;
                     }
-                    if received_chunk_bytes == 0
-                        || (has_signed_clen && received_chunk_bytes != expected_bytes)
-                    {
+                    if has_signed_clen && received_chunk_bytes < expected_bytes {
                         last_error = cache_error(format!(
                             "incomplete audio range ({received_chunk_bytes}/{expected_bytes} bytes)"
                         ));
-                        if let Ok(mut guard) = buffer.lock() {
-                            guard.clear_chunk(index);
-                            buffer.notify_all();
-                        }
+                        // Keep received bytes and resume the remaining sub-range on retry.
                         continue;
                     }
 
@@ -4837,7 +4859,15 @@ async fn fill_media_buffer(
                     break;
                 }
                 Ok(Ok(response)) => {
-                    last_error = cache_error(format!("range returned {}", response.status()));
+                    let status = response.status();
+                    last_error = cache_error(format!("range returned {status}"));
+                    if status.is_client_error() {
+                        received_chunk_bytes = 0;
+                        if let Ok(mut guard) = buffer.lock() {
+                            guard.clear_chunk(index);
+                            buffer.notify_all();
+                        }
+                    }
                 }
                 Ok(Err(error)) => {
                     last_error = cache_error(format!("audio range request failed: {error}"));
@@ -4954,6 +4984,11 @@ fn open_native_audio_reader(
             let ranges = playback_ranges(total);
             let buffer = MediaBufferHandle::new(MediaBuffer::pending(total, ranges.len()));
             let slot_index = standby as usize;
+            if !standby {
+                // Loading a new active track invalidates any stale standby download holding
+                // PLAYBACK_FILL_LOCK so it yields immediately to the active track.
+                LOAD_GENERATION[1].fetch_add(1, Ordering::SeqCst);
+            }
             let generation = LOAD_GENERATION[slot_index].fetch_add(1, Ordering::SeqCst) + 1;
             tauri::async_runtime::spawn(fill_media_buffer(
                 url,
@@ -5155,6 +5190,10 @@ pub(crate) async fn native_audio_load_internal(
         let buf = Arc::clone(buffer);
         Arc::new(move || buf.promote_to_active()) as audio::DeckPromote
     });
+    let waiting_on_network: Option<audio::DeckNetworkWait> = buffer.as_ref().map(|buffer| {
+        let buf = Arc::clone(buffer);
+        Arc::new(move || buf.is_waiting_on_network()) as audio::DeckNetworkWait
+    });
     let health: Option<audio::DeckHealth> = buffer.map(|buffer| {
         Arc::new(move || buffer.lock().map(|guard| !guard.failed).unwrap_or(false))
             as audio::DeckHealth
@@ -5167,6 +5206,7 @@ pub(crate) async fn native_audio_load_internal(
         decoded_duration_sec: decoded_duration,
         standby: standby.unwrap_or(false),
         health,
+        waiting_on_network,
         on_promote,
         reply,
     })
@@ -7522,6 +7562,7 @@ mod tests {
          */
         buffer.mark_failed();
         assert_eq!(reader.read(&mut out).unwrap(), 0);
+        assert!(!buffer.is_waiting_on_network());
 
         // Symphonia probes containers by seeking around; past the end must clamp rather than
         // fail, or a probe of a body still downloading kills the load.
@@ -7542,8 +7583,8 @@ mod tests {
         for &(start, end) in &ranges[1..] {
             let len = end - start + 1;
             assert!(
-                len <= 512 * 1024,
-                "each tail slice should be at most 512 KB, got {len}"
+                len <= 2 * 1024 * 1024,
+                "each tail slice should be at most 2 MiB, got {len}"
             );
         }
 
@@ -7610,6 +7651,28 @@ mod tests {
         // A read spanning three chunks is reassembled in order.
         assert_eq!(buffer.read(2, 8), vec![3, 4, 5, 6, 7, 8, 9]);
         assert_eq!(buffer.read(0, 0), vec![1]);
+    }
+
+    #[test]
+    fn media_buffer_handle_tracks_waiting_on_network_and_resumed_appends() {
+        let handle = MediaBufferHandle::new(MediaBuffer::pending(6, 2));
+        assert!(handle.is_waiting_on_network());
+
+        {
+            let mut guard = handle.lock().unwrap();
+            guard.append_chunk_bytes(0, &[1, 2]);
+            guard.append_chunk_bytes(1, &[3, 4]);
+        }
+        assert!(handle.is_waiting_on_network());
+
+        // Resuming partial chunk 1 appends remaining bytes without discarding [3, 4].
+        {
+            let mut guard = handle.lock().unwrap();
+            guard.append_chunk_bytes(1, &[5, 6]);
+            assert_eq!(guard.contiguous_len(), 6);
+            assert_eq!(guard.read(0, 5), vec![1, 2, 3, 4, 5, 6]);
+        }
+        assert!(!handle.is_waiting_on_network());
     }
 
     /// A typical song is 2-4 MB. A fixed 4 MiB range size meant exactly those never split at
