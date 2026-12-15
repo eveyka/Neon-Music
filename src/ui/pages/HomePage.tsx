@@ -991,15 +991,24 @@ export const HomePage = memo(function HomePage({
     TOP_SUGGESTIONS_COUNT,
     TOP_SUGGESTIONS_COUNT + MORE_SUGGESTIONS_COUNT,
   );
-  const surpriseSuggestions = useMemo(() => {
-    const tail = suggestions.slice(TOP_SUGGESTIONS_COUNT);
-    if (tail.length > 0) return tail;
-    return suggestions.length > 0 ? suggestions : dailyDiscoverTracks;
-  }, [suggestions, dailyDiscoverTracks]);
+  const surpriseSuggestions = useMemo(
+    () => uniqueTracks([...suggestions, ...dailyDiscoverTracks]),
+    [suggestions, dailyDiscoverTracks],
+  );
   const playTrack = useCallback((track: Track, _queue?: readonly Track[]) => {
     return playerController.playTrackById(track.id, undefined, true, false, undefined, {
       initialTrack: track,
     });
+  }, [playerController]);
+  const playSurpriseTrack = useCallback((track: Track, queue: readonly Track[]) => {
+    return playerController.playTrackById(
+      track.id,
+      queue,
+      true,
+      false,
+      { type: "mix", title: "Surprise Mix" },
+      { initialTrack: track },
+    );
   }, [playerController]);
   const warmSurpriseTrack = useCallback((track: Track) => {
     playerController.warmTrack(track, { force: true });
@@ -1223,7 +1232,7 @@ export const HomePage = memo(function HomePage({
           <div className="flex gap-3 sm:gap-4 overflow-x-auto pb-1 snap-x snap-mandatory scroll-px-4 sm:scroll-px-6 no-scrollbar [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [touch-action:pan-x_pan-y] [-webkit-overflow-scrolling:touch] overscroll-x-contain">
             <SurpriseMeCard
               tracks={surpriseSuggestions}
-              onPlayTrack={playTrack}
+              onPlayTrack={playSurpriseTrack}
               onWarmTrack={warmSurpriseTrack}
             />
             {(topSuggestions.length > 0 ? topSuggestions : (!isLoadingSuggestions && !isWaitingForLibrary ? dailyDiscoverTracks : EMPTY_TRACKS)).map((track) => (

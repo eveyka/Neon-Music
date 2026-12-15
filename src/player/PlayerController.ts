@@ -121,7 +121,7 @@ export interface PlayerSession {
 }
 
 export interface QueueContext {
-  type: "album" | "artist" | "playlist" | "radio" | "custom";
+  type: "album" | "artist" | "playlist" | "radio" | "mix" | "custom";
   title: string;
   id?: string;
 }

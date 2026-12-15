@@ -18,8 +18,8 @@ interface SurpriseMeCardProps {
 
 const REEL_SLOTS = 9;
 const REEL_ROW_HEIGHT = 204;
-const SHUFFLE_DURATION_MS = 1100;
-const LOCK_SETTLE_BEFORE_PLAY_MS = 260;
+const SHUFFLE_DURATION_MS = 780;
+const LOCK_SETTLE_BEFORE_PLAY_MS = 150;
 const LOCK_MIN_REVEAL_MS = 420;
 const REEL_EASE: [number, number, number, number] = [0.16, 1, 0.3, 1];
 
@@ -29,31 +29,41 @@ function getTrackPosterUrl(track: Track): string | undefined {
   return getVideoArtworkFallback(track.id);
 }
 
-function shuffleWithWinnerFirst(tracks: readonly Track[], winner: Track): Track[] {
-  const rest = tracks.filter((t) => t.id !== winner.id);
-  for (let i = rest.length - 1; i > 0; i--) {
+function shuffleArray<T>(items: readonly T[]): T[] {
+  const copy = [...items];
+  for (let i = copy.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
-    [rest[i], rest[j]] = [rest[j], rest[i]];
+    [copy[i], copy[j]] = [copy[j], copy[i]];
   }
-  return [winner, ...rest];
+  return copy;
+}
+
+function shuffleWithWinnerFirst(tracks: readonly Track[], winner: Track): Track[] {
+  return [winner, ...shuffleArray(tracks.filter((t) => t.id !== winner.id))];
 }
 
 function buildReelSequence(
   tracks: readonly Track[],
-  excludeTrackId?: string,
+  excludeTrackId: string | undefined,
+  recentWinnerIds: Set<string>,
 ): { winner: Track; reel: Track[] } {
-  const eligible =
+  const nonActive =
     tracks.length > 1 && excludeTrackId
       ? tracks.filter((t) => t.id !== excludeTrackId)
-      : tracks;
-  const winnerPool = eligible.length > 0 ? eligible : tracks;
-  const winner = winnerPool[Math.floor(Math.random() * winnerPool.length)];
+      : [...tracks];
+  let unseen = nonActive.filter((t) => !recentWinnerIds.has(t.id));
+  if (unseen.length === 0) {
+    recentWinnerIds.clear();
+    unseen = nonActive.length > 0 ? nonActive : [...tracks];
+  }
+  const winner = unseen[Math.floor(Math.random() * unseen.length)];
+  recentWinnerIds.add(winner.id);
 
-  const fillers = tracks.filter((t) => t.id !== winner.id);
+  const fillers = shuffleArray(tracks.filter((t) => t.id !== winner.id));
   const reel: Track[] = [];
   for (let i = 0; i < REEL_SLOTS - 1; i++) {
     if (fillers.length > 0) {
-      reel.push(fillers[(Math.floor(Math.random() * fillers.length) + i) % fillers.length]);
+      reel.push(fillers[i % fillers.length]);
     } else {
       reel.push(winner);
     }
@@ -76,6 +86,7 @@ export const SurpriseMeCard = memo(function SurpriseMeCard({
   const isMountedRef = useRef(true);
   const rollInFlightRef = useRef(false);
   const reelSettledRef = useRef(false);
+  const recentWinnerIdsRef = useRef<Set<string>>(new Set());
 
   const clearAllTimers = useCallback(() => {
     for (const id of timersRef.current) {
@@ -117,7 +128,9 @@ export const SurpriseMeCard = memo(function SurpriseMeCard({
 
       const playTimer = window.setTimeout(() => {
         if (!isMountedRef.current) return;
-        const playPromise = Promise.resolve(onPlayTrack(winner, shuffledQueue));
+        const playPromise = (async () => {
+          await onPlayTrack(winner, shuffledQueue);
+        })().catch(() => {});
         const minHoldPromise = new Promise<void>((resolve) => {
           const id = window.setTimeout(resolve, LOCK_MIN_REVEAL_MS);
           timersRef.current.push(id);
@@ -127,9 +140,9 @@ export const SurpriseMeCard = memo(function SurpriseMeCard({
           timersRef.current.push(id);
         });
 
-        void Promise.all([minHoldPromise, Promise.race([playPromise, maxHoldPromise])]).then(() => {
-          if (!isMountedRef.current) return;
+        void Promise.all([minHoldPromise, Promise.race([playPromise, maxHoldPromise])]).finally(() => {
           rollInFlightRef.current = false;
+          if (!isMountedRef.current) return;
           setPhase("idle");
           setWinnerTrack(null);
           setReelTracks([]);
@@ -155,7 +168,7 @@ export const SurpriseMeCard = memo(function SurpriseMeCard({
     clearAllTimers();
 
     const activeId = getPlayerState().currentTrack?.id;
-    const { winner, reel } = buildReelSequence(tracks, activeId);
+    const { winner, reel } = buildReelSequence(tracks, activeId, recentWinnerIdsRef.current);
 
     // Pre-warm audio stream immediately on tap so playback starts smoothly after animation
     onWarmTrack?.(winner);
@@ -393,10 +406,10 @@ export const SurpriseMeCard = memo(function SurpriseMeCard({
                           animate={isWinnerRow ? { scale: [0.98, 1.02, 1] } : { scale: 1 }}
                           transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
                           className={cn(
-                            "w-full h-[184px] flex items-center gap-3.5 rounded-2xl p-3 sm:p-3.5 border backdrop-blur-md transition-[background-color,border-color,box-shadow] duration-300 will-change-transform",
+                            "w-full h-[184px] flex items-center gap-3.5 rounded-2xl p-3 sm:p-3.5 border transition-[background-color,border-color,box-shadow] duration-300 will-change-transform",
                             isWinnerRow
-                              ? "bg-black/75 border-primary/85 shadow-[0_16px_36px_rgba(0,0,0,0.75)]"
-                              : "bg-white/[0.09] border-white/15",
+                              ? "bg-black/85 border-primary/85 shadow-[0_16px_36px_rgba(0,0,0,0.75)]"
+                              : "bg-neutral-900/85 border-white/15",
                           )}
                         >
                           <div className="relative size-[120px] sm:size-[132px] shrink-0 rounded-xl overflow-hidden ring-1 ring-white/20 shadow-lg bg-neutral-900">
