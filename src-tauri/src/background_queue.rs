@@ -50,6 +50,8 @@ pub(crate) struct NativeQueueSyncPayload {
     pub(crate) stop_after_track_id: Option<String>,
     pub(crate) autoplay_enabled: bool,
     #[serde(default)]
+    pub(crate) crossfade_sec: f64,
+    #[serde(default)]
     pub(crate) clear_stale_sources: bool,
     #[serde(default)]
     pub(crate) known_native_advance_count: Option<u64>,
@@ -77,6 +79,7 @@ struct BackgroundQueueInner {
     repeat_mode: String,
     stop_after_track_id: Option<String>,
     autoplay_enabled: bool,
+    crossfade_sec: f64,
     user_paused: bool,
     audio_generation: u64,
     native_advance_count: u64,
@@ -88,11 +91,14 @@ struct BackgroundQueueInner {
     last_known_playing: bool,
     advance_in_flight: bool,
     prewarm_in_flight_gen: Option<u64>,
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    crossfade_miss_at: Option<(u64, Instant)>,
     source_cached_at: HashMap<String, Instant>,
 }
 
 pub(crate) struct BackgroundQueueManager {
     inner: Arc<Mutex<BackgroundQueueInner>>,
+    crossfade_bits: AtomicU64,
 }
 
 impl BackgroundQueueManager {
@@ -104,6 +110,7 @@ impl BackgroundQueueManager {
                 repeat_mode: "in-order".to_string(),
                 stop_after_track_id: None,
                 autoplay_enabled: true,
+                crossfade_sec: 0.0,
                 user_paused: false,
                 audio_generation: 0,
                 native_advance_count: 0,
@@ -115,17 +122,32 @@ impl BackgroundQueueManager {
                 last_known_playing: false,
                 advance_in_flight: false,
                 prewarm_in_flight_gen: None,
+                crossfade_miss_at: None,
                 source_cached_at: HashMap::new(),
             })),
+            crossfade_bits: AtomicU64::new(0.0_f64.to_bits()),
         }
     }
 
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub(crate) fn crossfade_sec(&self) -> f64 {
+        f64::from_bits(self.crossfade_bits.load(Ordering::Relaxed))
+    }
+
     pub(crate) fn sync_queue(&self, payload: NativeQueueSyncPayload) {
+        let clamped_crossfade = if payload.crossfade_sec.is_finite() {
+            payload.crossfade_sec.clamp(0.0, 12.0)
+        } else {
+            0.0
+        };
+        self.crossfade_bits
+            .store(clamped_crossfade.to_bits(), Ordering::Relaxed);
         if let Ok(mut guard) = self.inner.lock() {
             let now = Instant::now();
             guard.repeat_mode = payload.repeat_mode;
             guard.stop_after_track_id = payload.stop_after_track_id;
             guard.autoplay_enabled = payload.autoplay_enabled;
+            guard.crossfade_sec = clamped_crossfade;
 
             if payload.clear_stale_sources {
                 guard.source_cached_at.clear();
@@ -1309,6 +1331,8 @@ fn commit_native_advance(
     guard.last_known_playing = true;
     guard.audio_generation = guard.audio_generation.saturating_add(1);
     guard.native_advance_count = guard.native_advance_count.saturating_add(1);
+    guard.advance_in_flight = false;
+    guard.crossfade_miss_at = None;
     guard.js_transition_deadline = None;
     guard.js_transition_started_gen = None;
     if guard.native_advanced_track_ids.last().map(|s| s.as_str()) != Some(&track.track_id) {
@@ -1340,6 +1364,125 @@ fn commit_native_advance(
 }
 
 #[cfg(target_os = "android")]
+pub(crate) fn maybe_trigger_native_crossfade(
+    app: AppHandle,
+    current_track_id: String,
+    pos_sec: f64,
+    duration_sec: f64,
+) {
+    if is_android_app_in_foreground() || duration_sec <= 0.0 || !pos_sec.is_finite() {
+        return;
+    }
+    let Some(manager) = app.try_state::<BackgroundQueueManager>() else {
+        return;
+    };
+    if manager.crossfade_sec() <= 0.0 {
+        return;
+    }
+    let inner_arc = Arc::clone(&manager.inner);
+    let (expected_seq, next_track, fade_ms) = {
+        let Ok(mut guard) = inner_arc.try_lock() else {
+            return;
+        };
+        if guard.user_paused
+            || guard.advance_in_flight
+            || guard.stop_after_track_id.as_deref() == Some(current_track_id.as_str())
+            || guard.repeat_mode == "repeat-one"
+            || guard.crossfade_sec <= 0.0
+        {
+            return;
+        }
+        if guard.current_track_id.as_deref() != Some(current_track_id.as_str()) {
+            return;
+        }
+        if duration_sec <= guard.crossfade_sec + 4.0 {
+            return;
+        }
+        let remaining = duration_sec - pos_sec;
+        if remaining <= 0.3 || remaining > guard.crossfade_sec {
+            return;
+        }
+        if let Some((miss_gen, miss_at)) = guard.crossfade_miss_at {
+            if miss_gen == guard.audio_generation && miss_at.elapsed() < Duration::from_millis(1000) {
+                return;
+            }
+        }
+        let Some(next) = build_next_candidates(&guard, &current_track_id).into_iter().next() else {
+            return;
+        };
+        if next.track_id.is_empty() || next.track_id == current_track_id {
+            return;
+        }
+        let fade_ms = (remaining.min(guard.crossfade_sec) * 1000.0)
+            .round()
+            .clamp(500.0, 12000.0) as u64;
+        guard.advance_in_flight = true;
+        (guard.audio_generation, next, fade_ms)
+    };
+
+    tauri::async_runtime::spawn(async move {
+        let _in_flight_guard = InFlightGuard(Arc::clone(&inner_arc));
+        if is_android_app_in_foreground() || !is_generation_current(&inner_arc, expected_seq) {
+            return;
+        }
+        let Some(native_audio) = app.try_state::<audio::NativeAudio>() else {
+            return;
+        };
+
+        let has_standby = matches!(
+            audio::request(&native_audio, |reply| audio::Command::HasStandby {
+                track_id: next_track.track_id.clone(),
+                reply,
+            }),
+            Ok(true)
+        );
+        if !has_standby {
+            if let Ok(mut guard) = inner_arc.lock() {
+                if guard.audio_generation == expected_seq {
+                    guard.crossfade_miss_at = Some((expected_seq, Instant::now()));
+                }
+            }
+            return;
+        }
+
+        if !is_generation_current(&inner_arc, expected_seq) || is_android_app_in_foreground() {
+            return;
+        }
+
+        let transitioned = matches!(
+            audio::request(&native_audio, |reply| audio::Command::Transition {
+                track_id: next_track.track_id.clone(),
+                fade_ms,
+                reply,
+            }),
+            Ok(true)
+        );
+        if !transitioned {
+            return;
+        }
+
+        let known_dur = inner_arc
+            .lock()
+            .ok()
+            .and_then(|g| {
+                g.tracks
+                    .iter()
+                    .find(|t| t.track_id == next_track.track_id)
+                    .map(|t| t.duration_sec)
+            })
+            .unwrap_or(next_track.duration_sec)
+            .max(next_track.duration_sec)
+            .max(0.0);
+
+        eprintln!(
+            "[internal][tauri][info] background_queue native crossfade started next_track_id={} fade_ms={}",
+            next_track.track_id, fade_ms
+        );
+        commit_native_advance(&app, &inner_arc, &next_track, expected_seq, known_dur);
+    });
+}
+
+#[cfg(target_os = "android")]
 fn spawn_background_prewarm(
     app: &AppHandle,
     inner: &Arc<Mutex<BackgroundQueueInner>>,
@@ -1349,7 +1492,7 @@ fn spawn_background_prewarm(
     if is_android_app_in_foreground() {
         return;
     }
-    {
+    let crossfade_sec = {
         let Ok(mut guard) = inner.lock() else {
             return;
         };
@@ -1361,13 +1504,20 @@ fn spawn_background_prewarm(
             return;
         }
         guard.prewarm_in_flight_gen = Some(expected_seq);
-    }
+        guard.crossfade_sec
+    };
 
     let app_clone = app.clone();
     let inner_clone = Arc::clone(inner);
     tauri::async_runtime::spawn(async move {
-        // Let the freshly started active track pull its initial audio chunks first, then prewarm quickly for mobile networks.
-        tokio::time::sleep(Duration::from_millis(450)).await;
+        // Wait past any active crossfade window (plus 600ms margin, minimum 450ms) so standby
+        // prewarming never displaces the outgoing crossfade track on the standby deck.
+        let delay_ms = if crossfade_sec > 0.0 {
+            ((crossfade_sec * 1000.0) as u64).saturating_add(600).max(450)
+        } else {
+            450
+        };
+        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
         if !is_generation_current(&inner_clone, expected_seq) || is_android_app_in_foreground() {
             return;
         }

@@ -43,6 +43,7 @@ export type NativeQueueSyncPayload = {
   repeatMode: string;
   stopAfterTrackId: string | null;
   autoplayEnabled: boolean;
+  crossfadeSec?: number;
   clearStaleSources?: boolean;
   knownNativeAdvanceCount?: number;
 };

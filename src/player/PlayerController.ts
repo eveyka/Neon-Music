@@ -419,6 +419,7 @@ export class PlayerController {
      * defaulting the missing fields here would silently turn crossfading off every time
      * somebody touched the volume.
      */
+    const prevCrossfadeSec = this.crossfadeSec;
     if (settings.crossfadeSec !== undefined) {
       this.crossfadeSec = Math.min(MAX_CROSSFADE_SEC, Math.max(0, settings.crossfadeSec));
     }
@@ -432,6 +433,9 @@ export class PlayerController {
     };
     if (persist) {
       savePlaybackSettings(this.currentPlaybackSettings());
+    }
+    if (this.crossfadeSec !== prevCrossfadeSec) {
+      this.scheduleRustQueueSync(true);
     }
     this.syncTransitionTicker();
   }
@@ -3092,6 +3096,7 @@ export class PlayerController {
       repeatMode: this.playbackOrderMode,
       stopAfterTrackId: this.stopAfterTrack?.id ?? null,
       autoplayEnabled: this.autoplayEnabled,
+      crossfadeSec: this.crossfadeSec,
       clearStaleSources,
       knownNativeAdvanceCount: this.lastKnownNativeAdvanceCount,
     }).catch(() => {});

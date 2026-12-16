@@ -1347,6 +1347,15 @@ impl Engine {
         } else {
             self.stalled_ticks = 0;
         }
+        #[cfg(target_os = "android")]
+        if self.playing && self.fade.is_none() && self.decks[index].duration_sec > 0.0 {
+            crate::background_queue::maybe_trigger_native_crossfade(
+                self.app.clone(),
+                track_id.clone(),
+                pos_sec,
+                self.decks[index].duration_sec,
+            );
+        }
         let _ = self.app.emit(
             "native-audio-position",
             PositionEvent {
