@@ -139,7 +139,7 @@
 ## ✨ What's New & Core Features
 
 > [!TIP]
-> **v1.2.32 Highlight:** Enables native equal-power Rust crossfades during Android screen-off background auto-next by syncing the user's `crossfadeSec` setting to `BackgroundQueueManager`, triggering `Command::Transition` when entering the crossfade window with a healthy standby deck, and delaying next-track standby prewarm until the fade completes.
+> **v1.2.32 Highlight:** Fixes intermittent Android background mid-song stops (`WifiLock` alongside `WakeLock`, fresh `reqwest::Client` retries with 12s/10s timeouts in `fill_media_buffer`, `BufferReader` timeout failure propagation, and safe `Command::Seek` fallback to 0:00) and enables native equal-power Rust crossfades during screen-off background auto-next.
 
 <table>
   <tr>

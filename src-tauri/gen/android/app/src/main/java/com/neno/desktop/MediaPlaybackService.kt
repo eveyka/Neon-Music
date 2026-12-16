@@ -19,6 +19,7 @@ import android.graphics.BitmapFactory
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -229,6 +230,7 @@ class MediaPlaybackService : Service() {
     }
 
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
     private var mediaSession: MediaSessionCompat? = null
     private val imageExecutor = Executors.newSingleThreadExecutor()
     private val nativeCommandExecutor = Executors.newSingleThreadExecutor()
@@ -1321,14 +1323,25 @@ class MediaPlaybackService : Service() {
     private val wakeLockReleaseHandler = Handler(Looper.getMainLooper())
     private val wakeLockReleaseRunnable = Runnable {
         if (!isPlaying) {
-            try {
-                wakeLock?.let {
-                    if (it.isHeld) {
-                        it.release()
-                    }
-                }
-            } catch (_: Exception) {}
+            releaseLocksNow()
         }
+    }
+
+    private fun releaseLocksNow() {
+        try {
+            wakeLock?.let {
+                if (it.isHeld) {
+                    it.release()
+                }
+            }
+        } catch (_: Exception) {}
+        try {
+            wifiLock?.let {
+                if (it.isHeld) {
+                    it.release()
+                }
+            }
+        } catch (_: Exception) {}
     }
 
     private fun acquireWakeLock() {
@@ -1345,18 +1358,29 @@ class MediaPlaybackService : Service() {
         if (wakeLock?.isHeld == false) {
             wakeLock?.acquire(12 * 60 * 60 * 1000L) // 12 hours max
         }
+        try {
+            if (wifiLock == null) {
+                val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                val lockMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLock = wifiManager?.createWifiLock(lockMode, "Neno:AudioPlaybackWifiLock")?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (wifiLock?.isHeld == false) {
+                wifiLock?.acquire()
+            }
+        } catch (_: Exception) {}
     }
 
     private fun releaseWakeLock(immediate: Boolean = false) {
         if (immediate) {
             wakeLockReleaseHandler.removeCallbacks(wakeLockReleaseRunnable)
-            try {
-                wakeLock?.let {
-                    if (it.isHeld) {
-                        it.release()
-                    }
-                }
-            } catch (_: Exception) {}
+            releaseLocksNow()
         } else {
             // 20-second grace period: prevents CPU/Wi-Fi from instantly sleeping during track
             // transition, buffering, or temporary pause.

@@ -124,6 +124,8 @@ impl Read for BufferReader {
 
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
+                drop(guard);
+                self.buffer.mark_failed();
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     "timed out waiting for audio bytes",

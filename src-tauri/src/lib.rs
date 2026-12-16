@@ -4728,7 +4728,8 @@ async fn fill_media_buffer(
         return;
     };
     let has_signed_clen = signed_content_length(&request_url).is_some();
-    let client = match offline_http_client(&request_url) {
+    let local_address = signed_googlevideo_local_address(&request_url);
+    let mut client = match offline_http_client(&request_url) {
         Ok(client) => client,
         Err(_) => {
             fail(&buffer);
@@ -4760,6 +4761,10 @@ async fn fill_media_buffer(
             if attempt > 0 {
                 tokio::time::sleep(backoff).await;
                 backoff *= 2;
+                // Rebuild a fresh client so retries never reuse a dead post-sleep pooled socket.
+                if let Ok(fresh_client) = build_pooled_audio_client(local_address) {
+                    client = fresh_client;
+                }
             }
 
             let req_start = start.saturating_add(received_chunk_bytes);
@@ -4770,7 +4775,7 @@ async fn fill_media_buffer(
             let ranged = audio_url_with_range(&url, req_start as u64, end as u64);
 
             match tokio::time::timeout(
-                Duration::from_secs(20),
+                Duration::from_secs(12),
                 googlevideo_audio_request(&client, &ranged, cookie.as_deref()).send(),
             )
             .await
@@ -4782,7 +4787,7 @@ async fn fill_media_buffer(
                             fail(&buffer);
                             return;
                         }
-                        match tokio::time::timeout(Duration::from_secs(15), response.chunk()).await {
+                        match tokio::time::timeout(Duration::from_secs(10), response.chunk()).await {
                             Ok(Ok(Some(chunk_bytes))) => {
                                 let remaining = expected_bytes.saturating_sub(received_chunk_bytes);
                                 let slice = &chunk_bytes[..chunk_bytes.len().min(remaining)];

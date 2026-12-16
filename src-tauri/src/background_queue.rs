@@ -1279,16 +1279,20 @@ async fn try_load_and_play_track(
         return false;
     }
 
-    if seek_sec > 0.5 {
-        let clamped = if dur_sec > 1.5 {
-            seek_sec.min(dur_sec - 1.0)
-        } else {
-            seek_sec
-        };
-        let _ = audio::request(&native_audio, |reply| audio::Command::Seek {
+    if seek_sec > 0.5 && dur_sec > 4.0 && seek_sec < dur_sec - 3.0 {
+        let clamped = seek_sec.min(dur_sec - 1.0);
+        match audio::request(&native_audio, |reply| audio::Command::Seek {
             seconds: clamped,
             reply,
-        });
+        }) {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) | Err(err) => {
+                eprintln!(
+                    "[internal][tauri][warn] background_queue seek failed ({err}), continuing from 0:00 track_id={}",
+                    track.track_id
+                );
+            }
+        }
     }
 
     if !matches!(audio::request(&native_audio, audio::Command::Play), Ok(Ok(()))) {
