@@ -252,7 +252,8 @@ const SwipeableQueueRow = memo(function SwipeableQueueRow({
     <div
       data-queue-index={absoluteIndex}
       className={cn(
-        "relative rounded-2xl my-1.5 select-none touch-pan-y transition-colors duration-100 [content-visibility:auto] [contain-intrinsic-size:auto_68px]",
+        "relative rounded-2xl my-1.5 select-none touch-pan-y transition-colors duration-100",
+        !isDragged && "[content-visibility:auto] [contain-intrinsic-size:auto_68px]",
         isDragged && "z-40",
       )}
     >

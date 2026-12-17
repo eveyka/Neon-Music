@@ -1361,10 +1361,42 @@ fn commit_native_advance(
     );
     drop(guard);
     #[cfg(target_os = "android")]
-    spawn_background_prewarm(app, inner, current_id, next_gen);
+    spawn_background_prewarm(app, inner, current_id, next_gen, true);
     #[cfg(not(target_os = "android"))]
     let _ = (current_id, next_gen);
     true
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn maybe_ensure_background_prewarm(
+    app: AppHandle,
+    current_track_id: String,
+    pos_sec: f64,
+) {
+    if is_android_app_in_foreground() || !pos_sec.is_finite() || pos_sec < 2.0 {
+        return;
+    }
+    let Some(manager) = app.try_state::<BackgroundQueueManager>() else {
+        return;
+    };
+    let inner_arc = Arc::clone(&manager.inner);
+    let expected_seq = {
+        let Ok(guard) = inner_arc.try_lock() else {
+            return;
+        };
+        if guard.user_paused
+            || guard.advance_in_flight
+            || !guard.last_known_playing
+            || guard.current_track_id.as_deref() != Some(current_track_id.as_str())
+            || guard.prewarm_in_flight_gen == Some(guard.audio_generation)
+            || guard.stop_after_track_id.as_deref() == Some(current_track_id.as_str())
+            || guard.repeat_mode == "repeat-one"
+        {
+            return;
+        }
+        guard.audio_generation
+    };
+    spawn_background_prewarm(&app, &inner_arc, current_track_id, expected_seq, false);
 }
 
 #[cfg(target_os = "android")]
@@ -1492,6 +1524,7 @@ fn spawn_background_prewarm(
     inner: &Arc<Mutex<BackgroundQueueInner>>,
     current_track_id: String,
     expected_seq: u64,
+    delay_for_active_crossfade: bool,
 ) {
     if is_android_app_in_foreground() {
         return;
@@ -1514,9 +1547,10 @@ fn spawn_background_prewarm(
     let app_clone = app.clone();
     let inner_clone = Arc::clone(inner);
     tauri::async_runtime::spawn(async move {
-        // Wait past any active crossfade window (plus 600ms margin, minimum 450ms) so standby
-        // prewarming never displaces the outgoing crossfade track on the standby deck.
-        let delay_ms = if crossfade_sec > 0.0 {
+        // When invoked right after a crossfade transition, wait past the outgoing fade plus 600ms
+        // so standby prewarming never displaces the outgoing crossfade deck. Mid-track prewarming
+        // only needs a short 450ms settle window.
+        let delay_ms = if delay_for_active_crossfade && crossfade_sec > 0.0 {
             ((crossfade_sec * 1000.0) as u64).saturating_add(600).max(450)
         } else {
             450
