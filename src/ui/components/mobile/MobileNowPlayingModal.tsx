@@ -41,7 +41,7 @@ import {
 } from "../../../player/playerStore";
 import type { PlayerSession } from "../../../player/PlayerController";
 import type { Artist, Lyrics, Track } from "../../../datasource/types";
-import { useArtistNavigation } from "../ArtistLinks";
+import { resolveTrackArtistEntries, useArtistNavigation } from "../ArtistLinks";
 import { TrackArtwork } from "../TrackArtwork";
 import { getArtworkUrlCandidates } from "../../../datasource/youtube/artwork";
 import { shareContent } from "../../../internal/share";
@@ -252,7 +252,7 @@ const SwipeableQueueRow = memo(function SwipeableQueueRow({
     <div
       data-queue-index={absoluteIndex}
       className={cn(
-        "relative rounded-2xl my-1.5 select-none touch-pan-y transition-colors duration-150",
+        "relative rounded-2xl my-1.5 select-none touch-pan-y transition-colors duration-100 [content-visibility:auto] [contain-intrinsic-size:auto_68px]",
         isDragged && "z-40",
       )}
     >
@@ -523,6 +523,7 @@ export function MobileNowPlayingModal({
 }: MobileNowPlayingModalProps) {
   const storeIsOpen = useIsMobileNowPlayingOpen();
   const isOpen = propIsOpen !== undefined ? propIsOpen : storeIsOpen;
+  const modalElRef = useRef<HTMLDivElement | null>(null);
   const onClose = useCallback(() => {
     if (propOnClose) {
       propOnClose();
@@ -530,6 +531,40 @@ export function MobileNowPlayingModal({
       playerUIStore.setMobileNowPlayingOpen(false);
     }
   }, [propOnClose]);
+
+  return (
+    <AnimatePresence>
+      {isOpen && (
+        <motion.div
+          ref={modalElRef}
+          key="mobile-now-playing-modal"
+          initial={{ y: "100%" }}
+          animate={{ y: 0 }}
+          exit={{ y: "100%" }}
+          transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+          className="fixed inset-0 z-50 flex flex-col bg-[#070709] text-foreground select-none overflow-hidden transform-gpu will-change-transform [contain:layout_style_paint] overscroll-contain"
+        >
+          <MobileNowPlayingModalBody
+            onClose={onClose}
+            onOpenArtist={onOpenArtist}
+            modalElRef={modalElRef}
+          />
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}
+
+function MobileNowPlayingModalBody({
+  onClose,
+  onOpenArtist,
+  modalElRef,
+}: {
+  onClose: () => void;
+  onOpenArtist?: (artist: Artist) => void;
+  modalElRef: React.RefObject<HTMLDivElement | null>;
+}) {
+  const isOpen = true;
 
   // Mode toggles
   const [queueSheetState, setQueueSheetState] = useState<QueueSheetState>("collapsed");
@@ -556,7 +591,6 @@ export function MobileNowPlayingModal({
   const toastTimeoutRef = useRef<number | null>(null);
 
   // Real-time zero-lag bottom sheet & swipe-to-dismiss modal gesture refs
-  const modalElRef = useRef<HTMLDivElement | null>(null);
   const modalDragRef = useRef<{ startY: number; startX: number; lastY: number; startTime: number; active: boolean } | null>(null);
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const sheetTouchStartYRef = useRef<number | null>(null);
@@ -593,12 +627,57 @@ export function MobileNowPlayingModal({
   const navigateArtist = useArtistNavigation();
 
   const handleArtistClick = (artistRef: { id?: string; name: string }) => {
+    triggerLightHaptic();
+    setIsVideoFullscreen(false);
     onClose();
     if (onOpenArtist) {
       onOpenArtist({ id: artistRef.id ?? "", name: artistRef.name });
     } else if (navigateArtist) {
       navigateArtist({ id: artistRef.id ?? "", name: artistRef.name }, false);
     }
+  };
+
+  /** Renders each artist in a track credit as an independent clickable target. */
+  const renderClickableArtists = (
+    track: Track | null | undefined,
+    containerClassName: string,
+    fallbackClassName: string,
+  ) => {
+    if (!track) {
+      return <p className={fallbackClassName}>Unknown Artist</p>;
+    }
+    const entries = resolveTrackArtistEntries(track.artists, track.artist);
+    if (entries.length === 0) {
+      return <p className={fallbackClassName}>{track.artist || "Unknown Artist"}</p>;
+    }
+    return (
+      <div className={containerClassName}>
+        {entries.map((entry, index) => (
+          <span
+            key={`${index}:${entry.artist.id}:${entry.artist.name}`}
+            className="inline-flex items-center max-w-full"
+          >
+            {entry.separatorBefore && (
+              <span className="whitespace-pre text-white/55 pointer-events-none">
+                {entry.separatorBefore}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleArtistClick(entry.artist);
+              }}
+              onTouchStart={(e) => e.stopPropagation()}
+              onTouchEnd={(e) => e.stopPropagation()}
+              className="max-w-full truncate text-left text-white/80 hover:text-white active:text-primary active:opacity-80 transition-colors underline-offset-2 hover:underline focus:outline-none py-0.5 touch-manipulation"
+            >
+              {entry.artist.name}
+            </button>
+          </span>
+        ))}
+      </div>
+    );
   };
 
   // Lyrics state
@@ -1872,17 +1951,7 @@ export function MobileNowPlayingModal({
   }, []);
 
   return (
-    <AnimatePresence>
-      {isOpen && (
-        <motion.div
-          ref={modalElRef}
-          key="mobile-now-playing-modal"
-          initial={{ y: "100%" }}
-          animate={{ y: 0 }}
-          exit={{ y: "100%" }}
-          transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-          className="fixed inset-0 z-50 flex flex-col bg-[#070709] text-foreground select-none overflow-hidden transform-gpu will-change-transform [contain:layout_style_paint] overscroll-contain"
-        >
+    <>
           {/* Full-screen Ambient Light (uses fast 120px cached artwork for zero decode stutter) */}
           {isVideoFullscreen && audioMode === "video" ? null : showModalVideo && videoFrameReady ? (
             <>
@@ -1891,7 +1960,7 @@ export function MobileNowPlayingModal({
                 width={64}
                 height={36}
                 aria-hidden="true"
-                className="absolute inset-0 -z-20 size-full pointer-events-none scale-110 object-cover opacity-75 blur-[16px] saturate-150 transform-gpu"
+                className="absolute inset-0 -z-20 size-full pointer-events-none scale-110 object-cover opacity-75 blur-[14px] saturate-125 transform-gpu"
                 style={{ transform: "translateZ(0)" }}
               />
               <div className="absolute inset-0 -z-10 pointer-events-none bg-gradient-to-b from-black/35 via-[#0a0a0a]/45 to-[#050505]/85" />
@@ -1902,7 +1971,7 @@ export function MobileNowPlayingModal({
                 <div
                   key={ambientArtworkUrl}
                   aria-hidden="true"
-                  className="absolute inset-0 -z-20 pointer-events-none scale-115 bg-cover bg-center opacity-75 blur-[18px] saturate-150 transform-gpu"
+                  className="absolute inset-0 -z-20 pointer-events-none scale-115 bg-cover bg-center opacity-75 blur-[14px] saturate-125 transform-gpu"
                   style={{
                     backgroundImage: `url("${ambientArtworkUrl}")`,
                     transform: "translateZ(0)",
@@ -2167,7 +2236,11 @@ export function MobileNowPlayingModal({
                               >
                                 <div className="min-w-0 flex-1">
                                   <p className="truncate text-sm font-bold text-white">{currentTrack?.title}</p>
-                                  <p className="truncate text-xs text-white/75">{currentTrack?.artist}</p>
+                                  {renderClickableArtists(
+                                    currentTrack,
+                                    "flex flex-wrap items-center text-xs text-white/75 max-h-[2.4rem] overflow-hidden",
+                                    "truncate text-xs text-white/75",
+                                  )}
                                 </div>
                                 <div className="flex items-center gap-3 shrink-0">
                                   <button
@@ -2298,24 +2371,10 @@ export function MobileNowPlayingModal({
                         <ChevronRightIcon size={18} className="text-white/60 shrink-0" />
                       </div>
                       <div className="mt-1 flex items-center min-w-0">
-                        {currentTrack ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const primaryArtist = currentTrack.artists?.[0] ?? {
-                                id: "",
-                                name: currentTrack.artist || "Unknown Artist",
-                              };
-                              handleArtistClick(primaryArtist);
-                            }}
-                            className="truncate text-sm font-medium text-white/75 hover:text-white active:text-primary transition-colors text-left underline-offset-2 hover:underline focus:outline-none"
-                          >
-                            {currentTrack.artist || "Unknown Artist"}
-                          </button>
-                        ) : (
-                          <p className="truncate text-sm font-normal text-white/70">
-                            Unknown Artist
-                          </p>
+                        {renderClickableArtists(
+                          currentTrack,
+                          "flex flex-wrap items-center gap-y-0.5 max-h-[2.75rem] overflow-hidden text-sm font-medium text-white/75 leading-snug",
+                          "truncate text-sm font-normal text-white/70",
                         )}
                       </div>
                     </div>
@@ -3123,8 +3182,6 @@ export function MobileNowPlayingModal({
           onClose={() => setIsSleepTimerSheetOpen(false)}
           onTimerSet={handleTimerSet}
         />
-      </motion.div>
-    )}
-  </AnimatePresence>
-);
+    </>
+  );
 }

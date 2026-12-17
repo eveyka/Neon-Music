@@ -54,7 +54,7 @@ export const DailyDiscoverCard = memo(function DailyDiscoverCard({
       className={cn(
         "group/discover relative w-[84vw] max-w-[340px] aspect-[4/5] min-h-[340px] shrink-0 snap-center",
         "rounded-3xl overflow-hidden bg-neutral-900 border border-white/10 shadow-2xl",
-        "select-none cursor-pointer transition-transform duration-300 active:scale-98",
+        "select-none cursor-pointer transition-transform duration-120 ease-out active:scale-[0.98]",
         className,
       )}
     >
@@ -63,7 +63,7 @@ export const DailyDiscoverCard = memo(function DailyDiscoverCard({
         artworkUrl={track.artworkUrl}
         size={360}
         variant="album"
-        className="absolute inset-0 size-full object-cover transition-transform duration-700 ease-out group-hover/discover:scale-105"
+        className="absolute inset-0 size-full object-cover transition-transform duration-500 ease-out md:group-hover/discover:scale-105"
       />
 
       {/* Dark gradient scrims */}

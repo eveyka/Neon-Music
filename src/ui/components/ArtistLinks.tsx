@@ -19,12 +19,104 @@ export function useArtistNavigation(): NavigateArtist | null {
   return useContext(ArtistNavigationContext);
 }
 
-function getFallbackArtists(fallback: string): ArtistReference[] {
-  return fallback
-    .split(",")
-    .map((name) => name.trim())
-    .filter(Boolean)
-    .map((name) => ({ id: "", name }));
+export interface ResolvedArtistEntry {
+  artist: ArtistReference;
+  separatorBefore: string;
+}
+
+const MULTI_ARTIST_SPLIT_REGEX =
+  /(\s*,\s*|\s+(?:feat\.?|ft\.?|featuring)\s+|\s+&\s+|\s+[×•/]\s+)/i;
+
+function splitFallbackArtistSegments(fallback: string): ResolvedArtistEntry[] {
+  const tokens = fallback.split(MULTI_ARTIST_SPLIT_REGEX);
+  const entries: ResolvedArtistEntry[] = [];
+  let pendingSeparator = "";
+
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (!token) continue;
+
+    if (i % 2 === 1) {
+      pendingSeparator = token;
+      continue;
+    }
+
+    const name = token.trim();
+    if (!name) continue;
+    entries.push({
+      artist: { id: "", name },
+      separatorBefore: entries.length === 0 ? "" : pendingSeparator || ", ",
+    });
+    pendingSeparator = "";
+  }
+
+  return entries;
+}
+
+/**
+ * Resolves a track/album's artist credits into individually clickable artist entries
+ * paired with the separator that precedes each entry.
+ * - Uses structured `artists` whenever multiple entries exist or IDs are known.
+ * - Merges trailing unlinked collaborators if `artists` has only the primary artist while
+ *   `fallback` lists additional featured/co-artists.
+ * - Splits compound `fallback` strings (",", "&", "feat.", "ft.", etc.) cleanly.
+ */
+export function resolveTrackArtistEntries(
+  artists?: ArtistReference[],
+  fallback = "",
+): ResolvedArtistEntry[] {
+  const cleanedArtists = (artists ?? []).filter((artist) => artist.name.trim().length > 0);
+  const trimmedFallback = fallback.trim();
+
+  if (cleanedArtists.length > 1) {
+    return cleanedArtists.map((artist, index) => ({
+      artist,
+      separatorBefore: index > 0 ? ", " : "",
+    }));
+  }
+
+  if (cleanedArtists.length === 1) {
+    const primary = cleanedArtists[0];
+    if (!primary.id) {
+      const splitFromSingle = splitFallbackArtistSegments(primary.name);
+      if (splitFromSingle.length > 1) {
+        return splitFromSingle;
+      }
+    }
+
+    if (trimmedFallback) {
+      const primaryNameLower = primary.name.trim().toLocaleLowerCase();
+      const fallbackLower = trimmedFallback.toLocaleLowerCase();
+      if (
+        fallbackLower.startsWith(primaryNameLower) &&
+        trimmedFallback.length > primary.name.trim().length
+      ) {
+        const remainder = trimmedFallback.slice(primary.name.trim().length);
+        const match = remainder.match(
+          /^(\s*,\s*|\s+(?:feat\.?|ft\.?|featuring)\s+|\s+&\s+|\s+[×•/]\s+)(.+)$/i,
+        );
+        if (match) {
+          const tailEntries = splitFallbackArtistSegments(match[2]);
+          if (tailEntries.length > 0) {
+            return [
+              { artist: primary, separatorBefore: "" },
+              ...tailEntries.map((entry, idx) =>
+                idx === 0 ? { ...entry, separatorBefore: match[1] } : entry,
+              ),
+            ];
+          }
+        }
+      }
+    }
+
+    return [{ artist: primary, separatorBefore: "" }];
+  }
+
+  if (!trimmedFallback || trimmedFallback.toLocaleLowerCase() === "unknown artist") {
+    return [];
+  }
+
+  return splitFallbackArtistSegments(trimmedFallback);
 }
 
 export function ArtistNavigationProvider({
@@ -121,35 +213,21 @@ export function ArtistLinks({
     );
   };
 
-  const rendered = (() => {
-    if (!artists?.length) {
-      if (!fallback || fallback === "Unknown artist") {
-        return <span className={className}>{fallback}</span>;
-      }
-      const fallbackArtists = getFallbackArtists(fallback);
-      return (
-        <span className={className}>
-          {fallbackArtists.map((artist, index) => (
-            <span key={`${artist.id}:${artist.name}`}>
-              {index > 0 && ", "}
-              {renderArtist(artist)}
-            </span>
-          ))}
+  const entries = resolveTrackArtistEntries(artists, fallback);
+  if (entries.length === 0) {
+    return <span className={className}>{fallback}</span>;
+  }
+
+  return (
+    <span className={className}>
+      {entries.map((entry, index) => (
+        <span key={`${index}:${entry.artist.id}:${entry.artist.name}`}>
+          {entry.separatorBefore && (
+            <span className="whitespace-pre">{entry.separatorBefore}</span>
+          )}
+          {renderArtist(entry.artist)}
         </span>
-      );
-    }
-
-    return (
-      <span className={className}>
-        {artists.map((artist, index) => (
-          <span key={`${artist.id}:${artist.name}`}>
-            {index > 0 && ", "}
-            {renderArtist(artist)}
-          </span>
-        ))}
-      </span>
-    );
-  })();
-
-  return <>{rendered}</>;
+      ))}
+    </span>
+  );
 }

@@ -23,17 +23,18 @@ const RelatedPage = lazy(() =>
   import("./pages/RelatedPage").then((m) => ({ default: m.RelatedPage })));
 const SearchResultsPage = lazy(() =>
   import("./pages/SearchResultsPage").then((m) => ({ default: m.SearchResultsPage })));
-const LibraryPage = lazy(() =>
-  import("./pages/LibraryPage").then((m) => ({ default: m.LibraryPage })),
-);
+const loadLibraryPage = () =>
+  import("./pages/LibraryPage").then((m) => ({ default: m.LibraryPage }));
+const LibraryPage = lazy(loadLibraryPage);
 const BrowsePage = lazy(() =>
   import("./pages/BrowsePage").then((m) => ({ default: m.BrowsePage })),
 );
 const HistoryPage = lazy(() =>
   import("./pages/HistoryPage").then((m) => ({ default: m.HistoryPage })),
 );
-const SettingsPage = lazy(() =>
-  import("./pages/SettingsPage").then((m) => ({ default: m.SettingsPage })));
+const loadSettingsPage = () =>
+  import("./pages/SettingsPage").then((m) => ({ default: m.SettingsPage }));
+const SettingsPage = lazy(loadSettingsPage);
 const SpeedDialPage = lazy(() =>
   import("./pages/SpeedDialPage").then((m) => ({ default: m.SpeedDialPage })),
 );
@@ -41,11 +42,11 @@ const LyricsView = lazy(() => import("./pages/LyricsView").then((m) => ({ defaul
 const loadSearchOverlay = () =>
   import("./components/SearchOverlay").then((m) => ({ default: m.SearchOverlay }));
 const SearchOverlay = lazy(loadSearchOverlay);
-const MobileNowPlayingModal = lazy(() =>
+const loadMobileNowPlayingModal = () =>
   import("./components/mobile/MobileNowPlayingModal").then((m) => ({
     default: m.MobileNowPlayingModal,
-  })),
-);
+  }));
+const MobileNowPlayingModal = lazy(loadMobileNowPlayingModal);
 import { FloatingTrackLoader } from "./components/player/FloatingTrackLoader";
 import { TrackContextMenuProvider } from "./components/TrackContextMenu";
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -1770,11 +1771,16 @@ export default function App() {
     };
     const preload = () => {
       void loadSearchOverlay();
+      void loadLibraryPage();
+      void loadSettingsPage();
+      if (isMobileDevice) {
+        void loadMobileNowPlayingModal();
+      }
     };
     if (typeof win.requestIdleCallback === "function") {
-      idleId = win.requestIdleCallback(preload, { timeout: 2500 });
+      idleId = win.requestIdleCallback(preload, { timeout: 1800 });
     } else {
-      timeoutId = window.setTimeout(preload, 1500);
+      timeoutId = window.setTimeout(preload, 900);
     }
     return () => {
       if (idleId !== null && typeof win.cancelIdleCallback === "function") {

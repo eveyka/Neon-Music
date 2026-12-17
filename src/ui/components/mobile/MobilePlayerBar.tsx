@@ -222,7 +222,7 @@ export function MobilePlayerBarInner({ onOpenNowPlaying, className }: MobilePlay
         "relative flex w-full flex-col overflow-hidden rounded-2xl transform-gpu [contain:layout_style_paint]",
         "bg-[#16161b]/95 border border-white/[0.14]",
         "shadow-[0_12px_32px_rgba(0,0,0,0.75),inset_0_1px_0_0_rgba(255,255,255,0.16)]",
-        "cursor-pointer select-none active:scale-[0.985] transition-transform duration-100 ease-out",
+        "cursor-pointer select-none active:scale-[0.985] transition-transform duration-75 ease-out",
         className,
       )}
     >

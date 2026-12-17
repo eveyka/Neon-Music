@@ -1137,7 +1137,7 @@ export const HomePage = memo(function HomePage({
                     type="button"
                     onClick={() => void handleMoodSelect(chip.title, chip)}
                     className={cn(
-                      "shrink-0 snap-center rounded-lg px-3.5 py-1.5 text-xs font-semibold tracking-tight transition-all duration-200 active:scale-95 cursor-pointer select-none border flex items-center gap-1.5",
+                      "shrink-0 snap-center rounded-lg px-3.5 py-1.5 text-xs font-semibold tracking-tight transition-[transform,background-color,border-color,color] duration-100 active:scale-95 cursor-pointer select-none border flex items-center gap-1.5",
                       isSelected
                         ? "bg-foreground text-background border-foreground shadow-sm font-bold"
                         : "bg-card/80 hover:bg-card text-foreground border-border/50",
@@ -1162,7 +1162,7 @@ export const HomePage = memo(function HomePage({
                   type="button"
                   onClick={() => void handleMoodSelect(mood.id)}
                   className={cn(
-                    "shrink-0 snap-center rounded-lg px-3.5 py-1.5 text-xs font-semibold tracking-tight transition-all duration-200 active:scale-95 cursor-pointer select-none border flex items-center gap-1.5",
+                    "shrink-0 snap-center rounded-lg px-3.5 py-1.5 text-xs font-semibold tracking-tight transition-[transform,background-color,border-color,color] duration-100 active:scale-95 cursor-pointer select-none border flex items-center gap-1.5",
                     isSelected
                       ? "bg-foreground text-background border-foreground shadow-sm font-bold"
                       : "bg-card/80 hover:bg-card text-foreground border-border/50",
@@ -1195,21 +1195,8 @@ export const HomePage = memo(function HomePage({
         </section>
       )}
 
-      {/* ── 1. Topmost: Made for you Hero Songs (DailyDiscoverCard UI) ────── */}
+      {/* ── 1. Topmost: Hero Songs (DailyDiscoverCard UI) ────── */}
       <section className="w-full flex flex-col gap-2.5">
-        <div className="flex items-center justify-between gap-3">
-          <h2 className="text-xl font-bold tracking-tight text-foreground">Made for you</h2>
-          <button
-            type="button"
-            onClick={() => void handleRefresh()}
-            disabled={isRefreshing}
-            className="flex items-center gap-1.5 rounded-full bg-card/90 border border-white/[0.08] px-3 py-1 text-xs font-semibold text-muted-foreground transition-all hover:bg-card hover:border-white/[0.2] hover:text-foreground active:scale-95 disabled:opacity-50 shadow-xs"
-            aria-label="Refresh Made for you"
-          >
-            <RefreshIcon size={13} className={cn(isRefreshing && "animate-spin text-primary")} />
-            <span>{isRefreshing ? "Refreshing…" : "Refresh"}</span>
-          </button>
-        </div>
         {loadingMoodId || isRefreshing ? (
           /* INSTANT SWIMMING SHIMMER CARDS FOR MADE FOR YOU */
           <div className="flex gap-3 sm:gap-4 overflow-x-auto pb-1 snap-x snap-mandatory scroll-px-4 sm:scroll-px-6 no-scrollbar overscroll-x-contain">

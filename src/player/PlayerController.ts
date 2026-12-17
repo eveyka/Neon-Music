@@ -834,7 +834,10 @@ export class PlayerController {
       if (!isResumingLoadedTrack && this.pendingSeekTime === null && this.lastValidPlaybackPositionSec > 0) {
         this.pendingSeekTime = this.lastValidPlaybackPositionSec;
       }
-      if (!isResumingLoadedTrack || this.state.status === "error") {
+      if (isResumingLoadedTrack && this.state.status !== "error") {
+        // Optimistically flip to playing on tap frame so controls & visualizers respond at 0ms
+        this.setState({ status: "playing", error: null });
+      } else if (!isResumingLoadedTrack || this.state.status === "error") {
         this.setState({ status: "loading", error: null });
       }
 
@@ -885,7 +888,7 @@ export class PlayerController {
           playbackStarted = await this.playLoadedTrack();
         }
 
-        if (isResumingLoadedTrack && playbackStarted) {
+        if (isResumingLoadedTrack && playbackStarted && this.state.status !== "playing") {
           this.setState({ status: "playing", error: null });
         }
         if (!playbackStarted) {
@@ -942,8 +945,8 @@ export class PlayerController {
       savedPosition: this.lastValidPlaybackPositionSec,
     });
     try {
-      this.audioEngine.pause();
       this.setState({ status: "paused", error: null });
+      this.audioEngine.pause();
       logInternalInfo("PlayerController.pause success");
     } catch (error) {
       this.setError(error);
