@@ -2650,11 +2650,11 @@ export default function App() {
         )}
         {isMobile ? (
           <>
-            <div className="fixed bottom-0 inset-x-0 z-40 flex flex-col pointer-events-none">
-              <div className="pointer-events-auto w-full px-2 pb-1.5">
+            <div className="fixed bottom-0 inset-x-0 z-40 flex flex-col items-center pointer-events-none">
+              <div className="pointer-events-auto w-full px-2.5 pb-2">
                 <MobilePlayerBar onOpenNowPlaying={handleOpenMobileNowPlaying} />
               </div>
-              <div className="pointer-events-auto w-full">
+              <div className="pointer-events-none w-full">
                 <MobileBottomNavHost
                   tabView={activeTab?.view ?? "home"}
                   onNavigateHome={handleMobileNavigateHome}

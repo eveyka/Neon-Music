@@ -76,6 +76,7 @@ export { Home2Icon as HomeIcon } from "@solar-icons/react/linear/home-2";
 export { Home2Icon as HomeActiveIcon } from "@solar-icons/react/bold/home-2";
 export { SidebarMinimalisticIcon as QueuePanelIcon } from "@solar-icons/react/linear/sidebar-minimalistic";
 export { MagnifierIcon as SearchIcon } from "@solar-icons/react/linear/magnifier";
+export { MagnifierIcon as SearchActiveIcon } from "@solar-icons/react/bold/magnifier";
 export { CompassIcon } from "@solar-icons/react/linear/compass";
 export { RadioIcon } from "@solar-icons/react/linear/radio";
 export { PaletteIcon } from "@solar-icons/react/linear/palette";
