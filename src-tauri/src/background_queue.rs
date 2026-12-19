@@ -92,6 +92,8 @@ struct BackgroundQueueInner {
     advance_in_flight: bool,
     prewarm_in_flight_gen: Option<u64>,
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    prewarm_retry_after: Option<(u64, Instant)>,
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     crossfade_miss_at: Option<(u64, Instant)>,
     source_cached_at: HashMap<String, Instant>,
 }
@@ -122,6 +124,7 @@ impl BackgroundQueueManager {
                 last_known_playing: false,
                 advance_in_flight: false,
                 prewarm_in_flight_gen: None,
+                prewarm_retry_after: None,
                 crossfade_miss_at: None,
                 source_cached_at: HashMap::new(),
             })),
@@ -248,6 +251,7 @@ impl BackgroundQueueManager {
             guard.js_transition_started_gen = None;
             guard.premature_retried_track_id = None;
             guard.prewarm_in_flight_gen = None;
+            guard.prewarm_retry_after = None;
         }
     }
 
@@ -259,6 +263,7 @@ impl BackgroundQueueManager {
             guard.js_transition_deadline = None;
             guard.js_transition_started_gen = None;
             guard.prewarm_in_flight_gen = None;
+            guard.prewarm_retry_after = None;
         }
     }
 
@@ -274,6 +279,7 @@ impl BackgroundQueueManager {
             guard.js_transition_deadline = None;
             guard.js_transition_started_gen = None;
             guard.prewarm_in_flight_gen = None;
+            guard.prewarm_retry_after = None;
         }
     }
 
@@ -1389,6 +1395,9 @@ pub(crate) fn maybe_ensure_background_prewarm(
             || !guard.last_known_playing
             || guard.current_track_id.as_deref() != Some(current_track_id.as_str())
             || guard.prewarm_in_flight_gen == Some(guard.audio_generation)
+            || guard.prewarm_retry_after.is_some_and(|(gen, until)| {
+                gen == guard.audio_generation && Instant::now() < until
+            })
             || guard.stop_after_track_id.as_deref() == Some(current_track_id.as_str())
             || guard.repeat_mode == "repeat-one"
         {
@@ -1519,6 +1528,21 @@ pub(crate) fn maybe_trigger_native_crossfade(
 }
 
 #[cfg(target_os = "android")]
+fn reset_prewarm_in_flight(
+    inner: &Arc<Mutex<BackgroundQueueInner>>,
+    expected_seq: u64,
+    retry_cooldown: Option<Duration>,
+) {
+    if let Ok(mut guard) = inner.lock() {
+        if guard.audio_generation == expected_seq && guard.prewarm_in_flight_gen == Some(expected_seq)
+        {
+            guard.prewarm_in_flight_gen = None;
+            guard.prewarm_retry_after = retry_cooldown.map(|d| (expected_seq, Instant::now() + d));
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
 fn spawn_background_prewarm(
     app: &AppHandle,
     inner: &Arc<Mutex<BackgroundQueueInner>>,
@@ -1537,10 +1561,15 @@ fn spawn_background_prewarm(
             || guard.user_paused
             || !guard.last_known_playing
             || guard.prewarm_in_flight_gen == Some(expected_seq)
+            || (!delay_for_active_crossfade
+                && guard
+                    .prewarm_retry_after
+                    .is_some_and(|(gen, until)| gen == expected_seq && Instant::now() < until))
         {
             return;
         }
         guard.prewarm_in_flight_gen = Some(expected_seq);
+        guard.prewarm_retry_after = None;
         guard.crossfade_sec
     };
 
@@ -1556,13 +1585,18 @@ fn spawn_background_prewarm(
             450
         };
         tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-        if !is_generation_current(&inner_clone, expected_seq) || is_android_app_in_foreground() {
+        if !is_generation_current(&inner_clone, expected_seq) {
+            return;
+        }
+        if is_android_app_in_foreground() {
+            reset_prewarm_in_flight(&inner_clone, expected_seq, None);
             return;
         }
 
         // Top up radio recommendations early when <= 1 upcoming track remains.
         let need_radio = {
             let Ok(guard) = inner_clone.lock() else {
+                reset_prewarm_in_flight(&inner_clone, expected_seq, Some(Duration::from_secs(5)));
                 return;
             };
             let remaining_after = guard
@@ -1599,19 +1633,29 @@ fn spawn_background_prewarm(
         if !is_generation_current(&inner_clone, expected_seq) {
             return;
         }
+        if is_android_app_in_foreground() {
+            reset_prewarm_in_flight(&inner_clone, expected_seq, None);
+            return;
+        }
 
         let next_candidates = {
             let Ok(guard) = inner_clone.lock() else {
+                reset_prewarm_in_flight(&inner_clone, expected_seq, Some(Duration::from_secs(5)));
                 return;
             };
             build_next_candidates(&guard, &current_track_id)
         };
         let Some(native_audio) = app_clone.try_state::<audio::NativeAudio>() else {
+            reset_prewarm_in_flight(&inner_clone, expected_seq, Some(Duration::from_secs(5)));
             return;
         };
 
         for cand in next_candidates.into_iter().take(2) {
             if !is_generation_current(&inner_clone, expected_seq) {
+                return;
+            }
+            if is_android_app_in_foreground() {
+                reset_prewarm_in_flight(&inner_clone, expected_seq, None);
                 return;
             }
             if cand.track_id.is_empty() || cand.track_id == current_track_id {
@@ -1648,6 +1692,10 @@ fn spawn_background_prewarm(
                 return;
             }
         }
+
+        // No candidate was loaded into standby (e.g. transient network/PO-token timeout); clear
+        // the in-flight latch with a short cooldown so background playback can retry safely.
+        reset_prewarm_in_flight(&inner_clone, expected_seq, Some(Duration::from_secs(5)));
     });
 }
 
