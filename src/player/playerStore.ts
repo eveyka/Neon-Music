@@ -281,6 +281,7 @@ if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) {
         lastHiddenAt = Date.now();
+        tabManager.getActivePlayer().prewarmUpcomingOnBackground();
         return;
       }
       const hiddenDurationMs = lastHiddenAt > 0 ? Date.now() - lastHiddenAt : 0;

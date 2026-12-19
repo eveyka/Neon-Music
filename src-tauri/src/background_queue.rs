@@ -6,7 +6,10 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::{audio, native_audio_load_internal, offline_entry_path, resolve_direct_youtube_audio_candidates, NativeAudioSource};
+use crate::{
+    audio, native_audio_load_internal, native_audio_load_verified_fallback, offline_entry_path,
+    resolve_direct_youtube_audio_candidates, NativeAudioSource, DIRECT_FALLBACK_VERIFY_MIN_BYTES,
+};
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -476,6 +479,22 @@ async fn advance_after_ended(
             return;
         }
 
+        let early_failure = stream_failed || (duration_sec > 20.0 && pos_sec < 15.0);
+        if early_failure {
+            for item in &guard.tracks {
+                if item.track_id == ended_track_id {
+                    if let Some(NativeAudioSource::Stream { url, .. }) = item.source.as_ref() {
+                        crate::cooldown_direct_client_for_url(url);
+                    }
+                }
+            }
+            if let Some(NativeAudioSource::Stream { url, .. }) =
+                fallback_meta.as_ref().and_then(|m| m.source.as_ref())
+            {
+                crate::cooldown_direct_client_for_url(url);
+            }
+        }
+
         let is_premature = (stream_failed
             || (duration_sec > 35.0 && pos_sec < duration_sec - 15.0))
             && guard.premature_retried_track_id.as_deref() != Some(ended_track_id);
@@ -483,20 +502,6 @@ async fn advance_after_ended(
         if is_premature {
             guard.premature_retried_track_id = Some(ended_track_id.to_string());
             guard.source_cached_at.remove(ended_track_id);
-            if stream_failed {
-                for item in &guard.tracks {
-                    if item.track_id == ended_track_id {
-                        if let Some(NativeAudioSource::Stream { url, .. }) = item.source.as_ref() {
-                            crate::cooldown_direct_client_for_url(url);
-                        }
-                    }
-                }
-                if let Some(NativeAudioSource::Stream { url, .. }) =
-                    fallback_meta.as_ref().and_then(|m| m.source.as_ref())
-                {
-                    crate::cooldown_direct_client_for_url(url);
-                }
-            }
             // Clear cached URL so premature reload never replays an expired or 403 stream URL.
             for item in &mut guard.tracks {
                 if item.track_id == ended_track_id
@@ -1241,24 +1246,26 @@ async fn resolve_and_load_native_track(
                 return None;
             }
             let fallback_source = NativeAudioSource::Stream {
-                url,
+                url: url.clone(),
                 mime_type,
                 cookie: None,
                 content_length,
             };
-            if let Ok(dur) = native_audio_load_internal(
+            if let Ok(dur) = native_audio_load_verified_fallback(
                 app,
                 native_audio,
                 track.track_id.clone(),
                 fallback_source.clone(),
                 Some(track.duration_sec),
                 Some(standby),
+                DIRECT_FALLBACK_VERIFY_MIN_BYTES,
             )
             .await
             {
                 store_resolved_source(inner, &track.track_id, &fallback_source);
                 return Some(dur);
             }
+            crate::cooldown_direct_client_for_url(&url);
         }
     }
 

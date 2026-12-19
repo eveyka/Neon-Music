@@ -25,6 +25,8 @@ import {
 import { DiscordRpcService } from "./DiscordRPC";
 
 const QUEUE_BUFFER_AHEAD = 20;
+const BACKGROUND_QUEUE_BUFFER_AHEAD = 8;
+const BACKGROUND_PREWARM_MIN_READY = 5;
 const STREAM_BUFFER_TTL_MS = 20 * 60 * 1000;
 const STREAM_BUFFER_MAX_ENTRIES = 40;
 const BUFFER_STEP_DELAY_MS = 1400;
@@ -3105,6 +3107,45 @@ export class PlayerController {
     }).catch(() => {});
   }
 
+  private getUpcomingQueueCandidates(lookaheadLimit: number): Track[] {
+    const all = this.queue.all;
+    if (all.length === 0) return [];
+    const curIdx = this.queue.currentIndex >= 0 ? this.queue.currentIndex : 0;
+    const candidates: Track[] = [];
+    const maxLookahead = Math.min(Math.max(1, lookaheadLimit), all.length);
+    for (let offset = 1; offset <= maxLookahead; offset++) {
+      const idx = curIdx + offset;
+      if (idx < all.length) {
+        candidates.push(all[idx]);
+      } else if (this.playbackOrderMode === "repeat-all" && all.length > 0) {
+        candidates.push(all[idx % all.length]);
+      } else {
+        break;
+      }
+    }
+    return candidates;
+  }
+
+  prewarmUpcomingOnBackground(): void {
+    if (
+      !this.isTabActive ||
+      !inTauriRuntime() ||
+      !usesRustAudioEngine() ||
+      this.state.status !== "playing" ||
+      !this.dataSource.getStreamData
+    ) {
+      return;
+    }
+    const candidates = this.getUpcomingQueueCandidates(BACKGROUND_QUEUE_BUFFER_AHEAD);
+    if (candidates.length === 0) return;
+    const readyCount = candidates.filter((track) => this.buildQueueTrackSource(track) !== null).length;
+    const requiredReady = Math.min(BACKGROUND_PREWARM_MIN_READY, candidates.length);
+    if (readyCount < requiredReady) {
+      this.scheduleUpcomingQueueBuffer(true, BACKGROUND_QUEUE_BUFFER_AHEAD);
+    }
+    this.flushRustQueueSync();
+  }
+
   private scheduleUpcomingQueueBuffer(
     forceRestart = false,
     lookaheadLimit = QUEUE_BUFFER_AHEAD,
@@ -3125,21 +3166,8 @@ export class PlayerController {
 
     void (async () => {
       try {
-        const all = this.queue.all;
-        if (all.length === 0) return;
-        const curIdx = this.queue.currentIndex >= 0 ? this.queue.currentIndex : 0;
-        const candidates: Track[] = [];
-        const maxLookahead = Math.min(Math.max(1, lookaheadLimit), all.length);
-        for (let offset = 1; offset <= maxLookahead; offset++) {
-          const idx = curIdx + offset;
-          if (idx < all.length) {
-            candidates.push(all[idx]);
-          } else if (this.playbackOrderMode === "repeat-all" && all.length > 0) {
-            candidates.push(all[idx % all.length]);
-          } else {
-            break;
-          }
-        }
+        const candidates = this.getUpcomingQueueCandidates(lookaheadLimit);
+        if (candidates.length === 0) return;
 
         let resolvedCount = 0;
         for (const candidate of candidates) {
@@ -3165,7 +3193,7 @@ export class PlayerController {
             // Best effort: Rust can still fall back directly if needed.
           }
 
-          const stepDelay = resolvedCount < 5 ? 150 : BUFFER_STEP_DELAY_MS;
+          const stepDelay = resolvedCount < BACKGROUND_QUEUE_BUFFER_AHEAD ? 150 : BUFFER_STEP_DELAY_MS;
           await new Promise<void>((resolve) => {
             globalThis.setTimeout(resolve, stepDelay);
           });
@@ -3352,7 +3380,10 @@ export class PlayerController {
       if (isForeground) {
         this.warmNextTrack();
       }
-      this.scheduleUpcomingQueueBuffer(false, isForeground ? QUEUE_BUFFER_AHEAD : 4);
+      this.scheduleUpcomingQueueBuffer(
+        false,
+        isForeground ? QUEUE_BUFFER_AHEAD : BACKGROUND_QUEUE_BUFFER_AHEAD,
+      );
       this.scheduleRustQueueSync(true);
     };
 

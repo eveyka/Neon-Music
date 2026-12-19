@@ -2996,12 +2996,6 @@ impl MediaBuffer {
         len
     }
 
-    /// Replaces everything with one finished body, for the whole-file fallback.
-    fn adopt_complete(&mut self, bytes: Vec<u8>) {
-        self.total = bytes.len();
-        self.chunks = vec![Some(bytes)];
-    }
-
     #[cfg(test)]
     fn put(&mut self, index: usize, bytes: Vec<u8>) {
         if index < self.chunks.len() {
@@ -3915,6 +3909,33 @@ const AUDIO_MIN_CHUNK_BYTES: u64 = 512 * 1024;
  */
 const AUDIO_HEAD_CHUNK_BYTES: usize = 96 * 1024;
 const AUDIO_TAIL_CHUNK_BYTES: usize = 2 * 1024 * 1024;
+const DIRECT_CLIENT_HEALTH_THRESHOLD_BYTES: usize = 256 * 1024;
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) const DIRECT_FALLBACK_VERIFY_MIN_BYTES: usize = 192 * 1024;
+
+fn is_direct_un_po_tokenized_url(url: &url::Url) -> bool {
+    let mut is_mobile_direct = false;
+    let mut has_po_token = false;
+    for (key, value) in url.query_pairs() {
+        if key == "c" && matches!(value.as_ref(), "ANDROID_VR" | "IOS" | "ANDROID") {
+            is_mobile_direct = true;
+        } else if key == "pot" && !value.trim().is_empty() {
+            has_po_token = true;
+        }
+    }
+    is_mobile_direct || !has_po_token
+}
+
+fn stream_ranges_for_url(url: &url::Url, total: usize) -> Vec<(usize, usize)> {
+    if total == 0 {
+        return Vec::new();
+    }
+    if is_direct_un_po_tokenized_url(url) {
+        vec![(0, total - 1)]
+    } else {
+        playback_ranges(total)
+    }
+}
 
 /**
  * Splits a playback body into sequential ranges: a small 96 KB head for instant playback start,
@@ -4604,7 +4625,7 @@ async fn fetch_audio_source(
      * while the rest is still arriving; `handle_media_request` waits for whichever range it
      * asks for.
      */
-    let ranges = playback_ranges(total);
+    let ranges = stream_ranges_for_url(&request_url, total);
     let buffer = MediaBufferHandle::new(MediaBuffer::pending(total, ranges.len()));
     store_media_buffer(&server.items, key.clone(), Arc::clone(&buffer), mime_type.clone())?;
 
@@ -4683,6 +4704,133 @@ fn bytes_preview(bytes: &[u8]) -> String {
  * nobody wants any more, so a superseded fill gives up `PLAYBACK_FILL_LOCK` promptly instead of
  * running its retries and fallback to completion first.
  */
+enum ChunkStreamOutcome {
+    Eof { received: usize },
+    ReadError(CommandError),
+    BadContainer,
+    Aborted,
+}
+
+async fn stream_response_chunks_into_buffer(
+    mut response: reqwest::Response,
+    url: &str,
+    mime_type: &str,
+    track_id: &str,
+    buffer: &Arc<MediaBufferHandle>,
+    slot: Option<(usize, u64)>,
+    chunk_index: usize,
+    max_append_bytes: Option<usize>,
+    verified_container: &mut bool,
+    confirmed_health: &mut bool,
+    record_health_on_success: bool,
+) -> ChunkStreamOutcome {
+    let mut received = 0usize;
+    loop {
+        if fill_superseded(slot, buffer) || buffer.lock().map(|g| g.failed).unwrap_or(true) {
+            return ChunkStreamOutcome::Aborted;
+        }
+        match tokio::time::timeout(Duration::from_secs(10), response.chunk()).await {
+            Ok(Ok(Some(chunk_bytes))) => {
+                let slice = match max_append_bytes {
+                    Some(limit) => {
+                        let remaining = limit.saturating_sub(received);
+                        &chunk_bytes[..chunk_bytes.len().min(remaining)]
+                    }
+                    None => &chunk_bytes[..],
+                };
+                if slice.is_empty() {
+                    continue;
+                }
+                received += slice.len();
+                let mut container_error = false;
+                let mut reached_health = false;
+                if let Ok(mut guard) = buffer.lock() {
+                    guard.append_chunk_bytes(chunk_index, slice);
+                    let contiguous = guard.contiguous_len();
+                    let total_len = guard.total;
+                    if chunk_index == 0
+                        && !*verified_container
+                        && (contiguous >= 16 || (total_len > 0 && contiguous >= total_len))
+                    {
+                        let head_bytes = guard.read(0, contiguous.min(131072).saturating_sub(1));
+                        if verify_audio_container(&head_bytes, mime_type).is_err() {
+                            container_error = true;
+                        } else {
+                            *verified_container = true;
+                        }
+                    }
+                    if record_health_on_success
+                        && !*confirmed_health
+                        && (contiguous >= DIRECT_CLIENT_HEALTH_THRESHOLD_BYTES
+                            || (total_len > 0 && contiguous >= total_len))
+                    {
+                        *confirmed_health = true;
+                        reached_health = true;
+                    }
+                    buffer.notify_all();
+                }
+                if container_error {
+                    eprintln!(
+                        "[internal][tauri][warn] fill_media_buffer bad container track_id={}",
+                        track_id
+                    );
+                    cooldown_direct_client_for_url(url);
+                    return ChunkStreamOutcome::BadContainer;
+                }
+                if reached_health {
+                    confirm_direct_client_health_for_url(url);
+                }
+            }
+            Ok(Ok(None)) => {
+                let mut container_error = false;
+                let mut reached_health = false;
+                if let Ok(guard) = buffer.lock() {
+                    let contiguous = guard.contiguous_len();
+                    let total_len = guard.total;
+                    if chunk_index == 0 && !*verified_container && contiguous > 0 {
+                        let head_bytes = guard.read(0, contiguous.min(131072).saturating_sub(1));
+                        if verify_audio_container(&head_bytes, mime_type).is_err() {
+                            container_error = true;
+                        } else {
+                            *verified_container = true;
+                        }
+                    }
+                    if record_health_on_success
+                        && !*confirmed_health
+                        && total_len > 0
+                        && contiguous >= total_len
+                    {
+                        *confirmed_health = true;
+                        reached_health = true;
+                    }
+                }
+                if container_error {
+                    eprintln!(
+                        "[internal][tauri][warn] fill_media_buffer bad container track_id={}",
+                        track_id
+                    );
+                    cooldown_direct_client_for_url(url);
+                    return ChunkStreamOutcome::BadContainer;
+                }
+                if reached_health {
+                    confirm_direct_client_health_for_url(url);
+                }
+                return ChunkStreamOutcome::Eof { received };
+            }
+            Ok(Err(err)) => {
+                return ChunkStreamOutcome::ReadError(cache_error(format!(
+                    "audio stream read error: {err}"
+                )));
+            }
+            Err(_) => {
+                return ChunkStreamOutcome::ReadError(cache_error(
+                    "audio stream chunk read timed out",
+                ));
+            }
+        }
+    }
+}
+
 async fn fill_media_buffer(
     url: String,
     track_id: String,
@@ -4737,6 +4885,10 @@ async fn fill_media_buffer(
         }
     };
 
+    let ranges_len = ranges.len();
+    let mut verified_container = false;
+    let mut confirmed_health = false;
+
     for (index, (start, end)) in ranges.into_iter().enumerate() {
         if buffer.lock().map(|guard| guard.failed).unwrap_or(true) || fill_superseded(slot, &buffer) {
             eprintln!(
@@ -4780,48 +4932,43 @@ async fn fill_media_buffer(
             )
             .await
             {
-                Ok(Ok(mut response)) if response.status().is_success() => {
-                    let mut stream_succeeded = false;
-                    loop {
-                        if fill_superseded(slot, &buffer) || buffer.lock().map(|g| g.failed).unwrap_or(true) {
+                Ok(Ok(response)) if response.status().is_success() => {
+                    let remaining_limit = Some(expected_bytes.saturating_sub(received_chunk_bytes));
+                    match stream_response_chunks_into_buffer(
+                        response,
+                        &url,
+                        &mime_type,
+                        &track_id,
+                        &buffer,
+                        slot,
+                        index,
+                        remaining_limit,
+                        &mut verified_container,
+                        &mut confirmed_health,
+                        true,
+                    )
+                    .await
+                    {
+                        ChunkStreamOutcome::Eof { received } => {
+                            received_chunk_bytes += received;
+                        }
+                        ChunkStreamOutcome::ReadError(err) => {
+                            last_error = err;
+                            if let Ok(mut guard) = buffer.lock() {
+                                if let Some(chunk_len) = guard.chunks.get(index).and_then(|c| c.as_ref().map(|b| b.len())) {
+                                    received_chunk_bytes = chunk_len;
+                                }
+                                if received_chunk_bytes == 0 {
+                                    guard.clear_chunk(index);
+                                    buffer.notify_all();
+                                }
+                            }
+                            continue;
+                        }
+                        ChunkStreamOutcome::BadContainer | ChunkStreamOutcome::Aborted => {
                             fail(&buffer);
                             return;
                         }
-                        match tokio::time::timeout(Duration::from_secs(10), response.chunk()).await {
-                            Ok(Ok(Some(chunk_bytes))) => {
-                                let remaining = expected_bytes.saturating_sub(received_chunk_bytes);
-                                let slice = &chunk_bytes[..chunk_bytes.len().min(remaining)];
-                                if !slice.is_empty() {
-                                    received_chunk_bytes += slice.len();
-                                    if let Ok(mut guard) = buffer.lock() {
-                                        guard.append_chunk_bytes(index, slice);
-                                        buffer.notify_all();
-                                    }
-                                }
-                            }
-                            Ok(Ok(None)) => {
-                                stream_succeeded = true;
-                                break;
-                            }
-                            Ok(Err(err)) => {
-                                last_error = cache_error(format!("audio stream read error: {err}"));
-                                break;
-                            }
-                            Err(_) => {
-                                last_error = cache_error("audio stream chunk read timed out");
-                                break;
-                            }
-                        }
-                    }
-
-                    if !stream_succeeded {
-                        if received_chunk_bytes == 0 {
-                            if let Ok(mut guard) = buffer.lock() {
-                                guard.clear_chunk(index);
-                                buffer.notify_all();
-                            }
-                        }
-                        continue;
                     }
                     if received_chunk_bytes == 0 {
                         last_error = cache_error(format!(
@@ -4839,25 +4986,6 @@ async fn fill_media_buffer(
                         ));
                         // Keep received bytes and resume the remaining sub-range on retry.
                         continue;
-                    }
-
-                    if index == 0 {
-                        let is_valid = match buffer.lock() {
-                            Ok(guard) => {
-                                let head_bytes = guard.read(0, (end - start).min(131071));
-                                verify_audio_container(&head_bytes, &mime_type).is_ok()
-                            }
-                            Err(_) => false,
-                        };
-                        if !is_valid {
-                            eprintln!(
-                                "[internal][tauri][warn] fill_media_buffer bad container track_id={}",
-                                track_id
-                            );
-                            cooldown_direct_client_for_url(&url);
-                            fail(&buffer);
-                            return;
-                        }
                     }
 
                     success = true;
@@ -4889,19 +5017,57 @@ async fn fill_media_buffer(
                 return;
             }
             cooldown_direct_client_for_url(&url);
+            let (contiguous, total_len) = buffer
+                .lock()
+                .map(|guard| (guard.contiguous_len(), guard.total))
+                .unwrap_or((0, 0));
+            if total_len > 0 && contiguous >= total_len {
+                return;
+            }
             eprintln!(
-                "[internal][tauri][warn] fill_media_buffer chunk {} failed ({}) falling back track_id={}",
-                index, last_error.message, track_id
+                "[internal][tauri][warn] fill_media_buffer chunk {} failed ({}) falling back to incremental stream offset={} track_id={}",
+                index, last_error.message, contiguous, track_id
             );
-            match fetch_audio_bytes(url.clone(), track_id.clone(), cookie.clone()).await {
-                Ok(whole) if !whole.is_empty() => {
-                    if verify_audio_container(&whole, &mime_type).is_err() {
-                        fail(&buffer);
-                        return;
-                    }
-                    if let Ok(mut guard) = buffer.lock() {
-                        guard.adopt_complete(whole);
-                        buffer.notify_all();
+            let fallback_client = build_pooled_audio_client(local_address).unwrap_or_else(|_| client.clone());
+            let fallback_url = if total_len > 0 && (contiguous > 0 || ranges_len > 1) {
+                audio_url_with_range(&url, contiguous as u64, (total_len - 1) as u64)
+            } else {
+                url.clone()
+            };
+            match tokio::time::timeout(
+                Duration::from_secs(12),
+                googlevideo_audio_request(&fallback_client, &fallback_url, cookie.as_deref()).send(),
+            )
+            .await
+            {
+                Ok(Ok(response)) if response.status().is_success() => {
+                    let limit = (total_len > 0).then(|| total_len.saturating_sub(contiguous));
+                    match stream_response_chunks_into_buffer(
+                        response,
+                        &url,
+                        &mime_type,
+                        &track_id,
+                        &buffer,
+                        slot,
+                        index,
+                        limit,
+                        &mut verified_container,
+                        &mut confirmed_health,
+                        false,
+                    )
+                    .await
+                    {
+                        ChunkStreamOutcome::Eof { received } => {
+                            let final_contiguous = buffer
+                                .lock()
+                                .map(|guard| guard.contiguous_len())
+                                .unwrap_or(0);
+                            let missing_tail = has_signed_clen && total_len > 0 && final_contiguous < total_len;
+                            if (received == 0 && final_contiguous == 0) || !verified_container || missing_tail {
+                                fail(&buffer);
+                            }
+                        }
+                        _ => fail(&buffer),
                     }
                 }
                 _ => fail(&buffer),
@@ -4986,7 +5152,7 @@ fn open_native_audio_reader(
                 return Err(cache_error("audio URL declared no length"));
             }
 
-            let ranges = playback_ranges(total);
+            let ranges = stream_ranges_for_url(&request_url, total);
             let buffer = MediaBufferHandle::new(MediaBuffer::pending(total, ranges.len()));
             let slot_index = standby as usize;
             if !standby {
@@ -5097,6 +5263,42 @@ struct NativeAudioReader {
  * the container header, and for a stream that means waiting on the network. Doing it here keeps
  * the audio thread free to go on reporting the position of the track that is still playing.
  */
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+async fn wait_for_buffer_health(
+    buffer: &Arc<MediaBufferHandle>,
+    min_bytes: usize,
+    timeout: Duration,
+) -> bool {
+    let buf = Arc::clone(buffer);
+    tauri::async_runtime::spawn_blocking(move || {
+        let deadline = Instant::now() + timeout;
+        let Ok(mut guard) = buf.lock() else {
+            return false;
+        };
+        loop {
+            if guard.failed {
+                return false;
+            }
+            let total = guard.total;
+            let target = if total > 0 { min_bytes.min(total) } else { min_bytes };
+            let contiguous = guard.contiguous_len();
+            if total > 0 && contiguous >= target {
+                return true;
+            }
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            let wait_slice = remaining.min(Duration::from_millis(250));
+            match buf.wait_timeout(guard, wait_slice) {
+                Ok((next_guard, _)) => guard = next_guard,
+                Err(_) => return false,
+            }
+        }
+    })
+    .await
+    .unwrap_or(false)
+}
+
 pub(crate) async fn native_audio_load_internal(
     app: &tauri::AppHandle,
     state: &audio::NativeAudio,
@@ -5104,6 +5306,40 @@ pub(crate) async fn native_audio_load_internal(
     source: NativeAudioSource,
     duration_sec: Option<f64>,
     standby: Option<bool>,
+) -> Result<f64, CommandError> {
+    native_audio_load_impl(app, state, track_id, source, duration_sec, standby, 0).await
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) async fn native_audio_load_verified_fallback(
+    app: &tauri::AppHandle,
+    state: &audio::NativeAudio,
+    track_id: String,
+    source: NativeAudioSource,
+    duration_sec: Option<f64>,
+    standby: Option<bool>,
+    min_healthy_bytes: usize,
+) -> Result<f64, CommandError> {
+    native_audio_load_impl(
+        app,
+        state,
+        track_id,
+        source,
+        duration_sec,
+        standby,
+        min_healthy_bytes,
+    )
+    .await
+}
+
+async fn native_audio_load_impl(
+    app: &tauri::AppHandle,
+    state: &audio::NativeAudio,
+    track_id: String,
+    source: NativeAudioSource,
+    duration_sec: Option<f64>,
+    standby: Option<bool>,
+    min_healthy_bytes: usize,
 ) -> Result<f64, CommandError> {
     let NativeAudioReader { reader, mime_type, buffer } =
         open_native_audio_reader(app, &track_id, source, standby.unwrap_or(false))?;
@@ -5199,10 +5435,20 @@ pub(crate) async fn native_audio_load_internal(
         let buf = Arc::clone(buffer);
         Arc::new(move || buf.is_waiting_on_network()) as audio::DeckNetworkWait
     });
-    let health: Option<audio::DeckHealth> = buffer.map(|buffer| {
-        Arc::new(move || buffer.lock().map(|guard| !guard.failed).unwrap_or(false))
+    let health: Option<audio::DeckHealth> = buffer.as_ref().map(|buffer| {
+        let buf = Arc::clone(buffer);
+        Arc::new(move || buf.lock().map(|guard| !guard.failed).unwrap_or(false))
             as audio::DeckHealth
     });
+
+    if min_healthy_bytes > 0 {
+        if let Some(ref buf) = buffer {
+            if !wait_for_buffer_health(buf, min_healthy_bytes, Duration::from_secs(5)).await {
+                buf.mark_failed();
+                return Err(cache_error("fallback stream failed buffer health check"));
+            }
+        }
+    }
 
     let duration = audio::request(state, |reply| audio::Command::Load {
         track_id: track_id.clone(),
@@ -5509,16 +5755,20 @@ async fn fetch_direct_youtube_audio_candidate(
         "contentCheckOk": true
     });
     let body_str = serde_json::to_string(&body).ok()?;
-    let resp = client
+    let mut request = client
         .post(api_url)
         .timeout(Duration::from_secs(8))
         .header("Content-Type", "application/json")
         .header("User-Agent", user_agent)
         .header("Accept", "application/json")
         .header("X-YouTube-Client-Name", client_name)
-        .header("X-YouTube-Client-Version", client_version)
-        .header("Referer", "https://www.youtube.com/")
-        .header("Origin", "https://www.youtube.com")
+        .header("X-YouTube-Client-Version", client_version);
+    if client_name == "7" {
+        request = request
+            .header("Referer", "https://www.youtube.com/")
+            .header("Origin", "https://www.youtube.com");
+    }
+    let resp = request
         .body(body_str)
         .send()
         .await
@@ -5622,57 +5872,135 @@ async fn fetch_direct_youtube_audio_candidate(
     })
 }
 
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 const DIRECT_YOUTUBE_CLIENT_COOLDOWN: Duration = Duration::from_secs(5 * 60);
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+const DIRECT_YOUTUBE_CLIENT_ORDER: [&str; 4] = ["ANDROID_VR", "iOS", "ANDROID", "TV"];
 
 static DIRECT_YOUTUBE_CLIENT_FAILURES: std::sync::OnceLock<Mutex<HashMap<&'static str, Instant>>> =
     std::sync::OnceLock::new();
 
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
-fn is_direct_client_on_cooldown(client_key: &'static str) -> bool {
-    let map = DIRECT_YOUTUBE_CLIENT_FAILURES.get_or_init(|| Mutex::new(HashMap::new()));
-    let Ok(mut guard) = map.lock() else {
-        return false;
-    };
-    if let Some(failed_at) = guard.get(client_key) {
-        if failed_at.elapsed() < DIRECT_YOUTUBE_CLIENT_COOLDOWN {
-            return true;
-        }
-        guard.remove(client_key);
+fn plan_direct_youtube_clients(
+    failures: &mut HashMap<&'static str, Instant>,
+    now: Instant,
+) -> (Vec<&'static str>, bool) {
+    failures.retain(|_, failed_at| {
+        now.saturating_duration_since(*failed_at) < DIRECT_YOUTUBE_CLIENT_COOLDOWN
+    });
+    let non_cooled: Vec<&'static str> = DIRECT_YOUTUBE_CLIENT_ORDER
+        .iter()
+        .copied()
+        .filter(|key| !failures.contains_key(key))
+        .collect();
+    if !non_cooled.is_empty() {
+        return (non_cooled, false);
     }
-    false
+    let mut cooled: Vec<(&'static str, Instant, usize)> = DIRECT_YOUTUBE_CLIENT_ORDER
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(idx, key)| (key, failures.get(key).copied().unwrap_or(now), idx))
+        .collect();
+    cooled.sort_by_key(|&(_, failed_at, idx)| (failed_at, idx));
+    (cooled.into_iter().map(|(key, _, _)| key).collect(), true)
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn sort_cooled_direct_clients(
+    failures: &HashMap<&'static str, Instant>,
+    keys: Vec<&'static str>,
+    now: Instant,
+) -> Vec<&'static str> {
+    let mut items: Vec<(&'static str, Instant, usize)> = keys
+        .into_iter()
+        .enumerate()
+        .map(|(idx, key)| (key, failures.get(key).copied().unwrap_or(now), idx))
+        .collect();
+    items.sort_by_key(|&(_, failed_at, idx)| (failed_at, idx));
+    items.into_iter().map(|(key, _, _)| key).collect()
+}
+
+fn record_direct_client_outcome_in_map(
+    failures: &mut HashMap<&'static str, Instant>,
+    client_key: &'static str,
+    succeeded: bool,
+    now: Instant,
+) {
+    if succeeded {
+        failures.remove(client_key);
+    } else {
+        failures.insert(client_key, now);
+    }
 }
 
 fn record_direct_client_outcome(client_key: &'static str, succeeded: bool) {
     let map = DIRECT_YOUTUBE_CLIENT_FAILURES.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(mut guard) = map.lock() {
-        if succeeded {
-            guard.remove(client_key);
-        } else {
-            guard.insert(client_key, Instant::now());
-        }
+        record_direct_client_outcome_in_map(&mut guard, client_key, succeeded, Instant::now());
+    }
+}
+
+fn direct_client_key_from_url(url: &str) -> Option<&'static str> {
+    let parsed = url::Url::parse(url).ok()?;
+    let client_val = parsed
+        .query_pairs()
+        .find(|(key, _)| key == "c")
+        .map(|(_, value)| value.into_owned())?;
+    match client_val.as_str() {
+        "ANDROID_VR" => Some("ANDROID_VR"),
+        "IOS" => Some("iOS"),
+        "ANDROID" => Some("ANDROID"),
+        "TVHTML5" => Some("TV"),
+        _ => None,
     }
 }
 
 pub(crate) fn cooldown_direct_client_for_url(url: &str) {
-    let Ok(parsed) = url::Url::parse(url) else {
-        return;
-    };
-    let Some(client_val) = parsed
-        .query_pairs()
-        .find(|(key, _)| key == "c")
-        .map(|(_, value)| value.into_owned())
-    else {
-        return;
-    };
-    let client_key = match client_val.as_str() {
-        "ANDROID_VR" => "ANDROID_VR",
-        "IOS" => "iOS",
-        "ANDROID" => "ANDROID",
-        "TVHTML5" => "TV",
-        _ => return,
-    };
-    record_direct_client_outcome(client_key, false);
+    if let Some(client_key) = direct_client_key_from_url(url) {
+        record_direct_client_outcome(client_key, false);
+    }
+}
+
+fn confirm_direct_client_health_for_url(url: &str) {
+    if let Some(client_key) = direct_client_key_from_url(url) {
+        record_direct_client_outcome(client_key, true);
+    }
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+async fn query_direct_clients_in_order(
+    client: &reqwest::Client,
+    video_id: &str,
+    client_keys: &[&'static str],
+) -> Vec<(String, String, Option<u64>)> {
+    let queries = client_keys.iter().copied().map(|client_key| async move {
+        let (attempt_name, context, client_name) = match client_key {
+            "ANDROID_VR" => ("YouTube ANDROID_VR", create_android_vr_context(), "28"),
+            "iOS" => ("YouTube iOS", create_ios_context(), "5"),
+            "ANDROID" => ("YouTube ANDROID", create_android_context(), "3"),
+            "TV" => ("YouTube TV", create_tv_context(), "7"),
+            _ => return None,
+        };
+        let res = fetch_direct_youtube_audio_candidate(
+            client,
+            video_id,
+            attempt_name,
+            YOUTUBE_PLAYER_API_URL,
+            context,
+            client_name,
+        )
+        .await;
+        // Only mark failed when JSON resolution fails; stream health (>= 256 KB) clears cooldown.
+        if res.is_none() {
+            record_direct_client_outcome(client_key, false);
+        }
+        res
+    });
+    futures_util::future::join_all(queries)
+        .await
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
@@ -5680,106 +6008,30 @@ pub(crate) async fn resolve_direct_youtube_audio_candidates(
     video_id: &str,
 ) -> Result<Vec<(String, String, Option<u64>)>, CommandError> {
     let client = shared_proxy_client()?;
-    let vr_cooled = is_direct_client_on_cooldown("ANDROID_VR");
-    let ios_cooled = is_direct_client_on_cooldown("iOS");
-    let android_cooled = is_direct_client_on_cooldown("ANDROID");
-    let tv_cooled = is_direct_client_on_cooldown("TV");
-    let all_cooled = vr_cooled && ios_cooled && android_cooled && tv_cooled;
-
-    let try_vr = all_cooled || !vr_cooled;
-    let try_ios = all_cooled || !ios_cooled;
-    let (vr_cand, ios_cand) = futures_util::future::join(
-        async {
-            if try_vr {
-                let res = fetch_direct_youtube_audio_candidate(
-                    client,
-                    video_id,
-                    "YouTube ANDROID_VR",
-                    YOUTUBE_PLAYER_API_URL,
-                    create_android_vr_context(),
-                    "28",
-                )
-                .await;
-                record_direct_client_outcome("ANDROID_VR", res.is_some());
-                res
+    let now = Instant::now();
+    let (planned, all_cooled, cooled_fallback) = {
+        let map = DIRECT_YOUTUBE_CLIENT_FAILURES.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Ok(mut guard) = map.lock() {
+            let (planned, all_cooled) = plan_direct_youtube_clients(&mut guard, now);
+            let remaining: Vec<&'static str> = if all_cooled {
+                Vec::new()
             } else {
-                None
-            }
-        },
-        async {
-            if try_ios {
-                let res = fetch_direct_youtube_audio_candidate(
-                    client,
-                    video_id,
-                    "YouTube iOS",
-                    YOUTUBE_PLAYER_API_URL,
-                    create_ios_context(),
-                    "5",
-                )
-                .await;
-                record_direct_client_outcome("iOS", res.is_some());
-                res
-            } else {
-                None
-            }
-        },
-    )
-    .await;
-
-    let mut results = Vec::new();
-    if let Some(c) = vr_cand {
-        results.push(c);
-    }
-    if let Some(c) = ios_cand {
-        results.push(c);
-    }
-
-    if results.is_empty() {
-        let try_android = all_cooled || !android_cooled;
-        let try_tv = all_cooled || !tv_cooled;
-        let (android_cand, tv_cand) = futures_util::future::join(
-            async {
-                if try_android {
-                    let res = fetch_direct_youtube_audio_candidate(
-                        client,
-                        video_id,
-                        "YouTube ANDROID",
-                        YOUTUBE_PLAYER_API_URL,
-                        create_android_context(),
-                        "3",
-                    )
-                    .await;
-                    record_direct_client_outcome("ANDROID", res.is_some());
-                    res
-                } else {
-                    None
-                }
-            },
-            async {
-                if try_tv {
-                    let res = fetch_direct_youtube_audio_candidate(
-                        client,
-                        video_id,
-                        "YouTube TV",
-                        YOUTUBE_PLAYER_API_URL,
-                        create_tv_context(),
-                        "7",
-                    )
-                    .await;
-                    record_direct_client_outcome("TV", res.is_some());
-                    res
-                } else {
-                    None
-                }
-            },
-        )
-        .await;
-        if let Some(c) = android_cand {
-            results.push(c);
+                let rem: Vec<&'static str> = DIRECT_YOUTUBE_CLIENT_ORDER
+                    .iter()
+                    .copied()
+                    .filter(|k| !planned.contains(k))
+                    .collect();
+                sort_cooled_direct_clients(&guard, rem, now)
+            };
+            (planned, all_cooled, remaining)
+        } else {
+            (DIRECT_YOUTUBE_CLIENT_ORDER.to_vec(), false, Vec::new())
         }
-        if let Some(c) = tv_cand {
-            results.push(c);
-        }
+    };
+
+    let mut results = query_direct_clients_in_order(client, video_id, &planned).await;
+    if results.is_empty() && !all_cooled && !cooled_fallback.is_empty() {
+        results = query_direct_clients_in_order(client, video_id, &cooled_fallback).await;
     }
 
     if results.is_empty() {
@@ -7420,7 +7672,7 @@ mod tests {
     use super::{
         apply_set_cookie, audio_url_with_range, cookie_account_identity, cookie_domain_matches,
         error_cause_chain, is_slow_persist_cookie, is_youtube_cookie_host, parse_cookie_header, sanitize_log_url,
-        audio_chunk_size, playback_ranges, serialize_cookie_pairs, MediaBuffer, MediaBufferHandle, AUDIO_HEAD_CHUNK_BYTES, signed_content_length, store_media_item,
+        audio_chunk_size, playback_ranges, stream_ranges_for_url, direct_client_key_from_url, plan_direct_youtube_clients, record_direct_client_outcome_in_map, serialize_cookie_pairs, MediaBuffer, MediaBufferHandle, AUDIO_HEAD_CHUNK_BYTES, signed_content_length, store_media_item,
         MediaItem, AUDIO_MIN_CHUNK_BYTES, MEDIA_SERVER_MAX_ITEMS, OFFLINE_CHUNK_BYTES,
         load_superseded, LOAD_GENERATION, bytes_preview,
         YoutubeAccountStore, generate_slot_id, login_partition_directory_name,
@@ -8169,5 +8421,85 @@ mod tests {
         assert!(error_page.contains("text=\"{\\\"error\\\":\\\"forbidden\\\"}\""));
 
         assert_eq!(bytes_preview(&[]), "0 bytes, starts hex= text=\"\"");
+    }
+
+    #[test]
+    fn stream_ranges_for_url_uses_single_continuous_stream_for_direct_and_un_po_tokenized_urls() {
+        let total = 4_000_000;
+        let vr_url = url::Url::parse("https://rr1---sn.googlevideo.com/videoplayback?c=ANDROID_VR&clen=4000000").unwrap();
+        let ios_url = url::Url::parse("https://rr1---sn.googlevideo.com/videoplayback?c=IOS&clen=4000000").unwrap();
+        let android_url = url::Url::parse("https://rr1---sn.googlevideo.com/videoplayback?c=ANDROID&clen=4000000").unwrap();
+        let no_pot_web = url::Url::parse("https://rr1---sn.googlevideo.com/videoplayback?c=WEB_REMIX&clen=4000000").unwrap();
+        let pot_web = url::Url::parse("https://rr1---sn.googlevideo.com/videoplayback?c=WEB_REMIX&pot=abc123&clen=4000000").unwrap();
+
+        assert_eq!(stream_ranges_for_url(&vr_url, total), vec![(0, total - 1)]);
+        assert_eq!(stream_ranges_for_url(&ios_url, total), vec![(0, total - 1)]);
+        assert_eq!(stream_ranges_for_url(&android_url, total), vec![(0, total - 1)]);
+        assert_eq!(stream_ranges_for_url(&no_pot_web, total), vec![(0, total - 1)]);
+        assert_eq!(stream_ranges_for_url(&pot_web, total), playback_ranges(total));
+    }
+
+    #[test]
+    fn single_stream_media_buffer_appends_incrementally_and_wakes_reader() {
+        let total = 1024;
+        let buffer = MediaBufferHandle::new(MediaBuffer::pending(total, 1));
+        assert!(buffer.is_waiting_on_network());
+
+        {
+            let mut guard = buffer.lock().unwrap();
+            guard.append_chunk_bytes(0, &vec![0x11; 128]);
+            guard.append_chunk_bytes(0, &vec![0x22; 256]);
+            assert_eq!(guard.contiguous_len(), 384);
+            assert_eq!(guard.read(126, 129), vec![0x11, 0x11, 0x22, 0x22]);
+        }
+
+        let mut reader = BufferReader::new(Arc::clone(&buffer));
+        let mut head = [0u8; 4];
+        reader.read_exact(&mut head).unwrap();
+        assert_eq!(head, [0x11; 4]);
+
+        {
+            let mut guard = buffer.lock().unwrap();
+            guard.append_chunk_bytes(0, &vec![0x33; total - 384]);
+            assert_eq!(guard.contiguous_len(), total);
+        }
+        assert!(!buffer.is_waiting_on_network());
+    }
+
+    #[test]
+    fn direct_client_cooldown_retains_failure_until_stream_health_and_orders_oldest_first() {
+        let t0 = std::time::Instant::now();
+        let mut failures: HashMap<&'static str, std::time::Instant> = HashMap::new();
+
+        // Cooldown recorded for ANDROID_VR when chunk/stream fails.
+        record_direct_client_outcome_in_map(&mut failures, "ANDROID_VR", false, t0);
+        let (planned, all_cooled) = plan_direct_youtube_clients(&mut failures, t0 + Duration::from_secs(10));
+        assert!(!all_cooled);
+        assert_eq!(planned, vec!["iOS", "ANDROID", "TV"]);
+
+        // Simulating a JSON resolve returning Some(...) does NOT call outcome(..., true),
+        // so ANDROID_VR stays cooled until streaming health clears it.
+        assert!(failures.contains_key("ANDROID_VR"));
+
+        // Put remaining clients on cooldown with distinct failure timestamps.
+        record_direct_client_outcome_in_map(&mut failures, "TV", false, t0 + Duration::from_secs(5));
+        record_direct_client_outcome_in_map(&mut failures, "iOS", false, t0 + Duration::from_secs(15));
+        record_direct_client_outcome_in_map(&mut failures, "ANDROID", false, t0 + Duration::from_secs(20));
+
+        let (ordered_cooled, all_cooled_now) =
+            plan_direct_youtube_clients(&mut failures, t0 + Duration::from_secs(25));
+        assert!(all_cooled_now);
+        assert_eq!(ordered_cooled, vec!["ANDROID_VR", "TV", "iOS", "ANDROID"]);
+
+        // Streaming health >= 256 KB clears cooldown.
+        assert_eq!(
+            direct_client_key_from_url("https://rr1.googlevideo.com/videoplayback?c=IOS&clen=100"),
+            Some("iOS")
+        );
+        record_direct_client_outcome_in_map(&mut failures, "iOS", true, t0 + Duration::from_secs(30));
+        let (after_heal, still_all_cooled) =
+            plan_direct_youtube_clients(&mut failures, t0 + Duration::from_secs(31));
+        assert!(!still_all_cooled);
+        assert_eq!(after_heal, vec!["iOS"]);
     }
 }
