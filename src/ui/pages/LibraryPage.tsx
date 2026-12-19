@@ -385,7 +385,7 @@ export function LibraryPage({
   }
 
   return (
-    <div className="flex flex-col gap-5 pb-44 md:pb-8 w-full max-w-full">
+    <div className="flex flex-col gap-5 pb-8 w-full max-w-full">
       {/* ── Library Header ── */}
       <header className="flex flex-col gap-5 pb-1">
         <h1 className="text-4xl sm:text-5xl font-bold tracking-[-0.03em] text-foreground">
@@ -506,7 +506,7 @@ export function LibraryPage({
                     <button
                       type="button"
                       onClick={handleDownloadAllLiked}
-                      className="h-10 w-full flex items-center justify-center gap-2 rounded-full bg-secondary/80 hover:bg-secondary border border-white/10 px-3 text-xs font-semibold text-secondary-foreground transition-all active:scale-95 truncate"
+                      className="h-10 w-full flex items-center justify-center gap-2 rounded-full bg-secondary/80 hover:bg-secondary border border-white/10 px-3 text-xs font-semibold text-secondary-foreground transition-[transform,background-color,border-color,color] active:scale-95 truncate"
                       title="Download all liked songs to offline storage"
                     >
                       <DownloadIcon size={15} className="shrink-0" />
@@ -526,7 +526,7 @@ export function LibraryPage({
                     type="button"
                     onClick={() => handleToggleAutoDownloadLiked(!autoDownloadLiked)}
                     className={cn(
-                      "h-10 w-full flex items-center justify-center gap-2 rounded-full px-3 text-xs font-semibold border transition-all active:scale-95 select-none truncate",
+                      "h-10 w-full flex items-center justify-center gap-2 rounded-full px-3 text-xs font-semibold border transition-[transform,background-color,border-color,color] active:scale-95 select-none truncate",
                       autoDownloadLiked
                         ? "bg-primary/15 text-primary border-primary/30"
                         : "bg-card/90 text-muted-foreground border-white/10 hover:text-foreground",

@@ -262,6 +262,7 @@ class MediaPlaybackService : Service() {
     private var pendingResumeRunnable: Runnable? = null
     private val resumeHandler = Handler(Looper.getMainLooper())
     private val callModeCheckHandler = Handler(Looper.getMainLooper())
+    private var lastCallEndedHandledMs: Long = 0L
 
     private fun isSystemInCallMode(): Boolean {
         val am = audioManager ?: (getSystemService(Context.AUDIO_SERVICE) as? AudioManager)
@@ -310,6 +311,12 @@ class MediaPlaybackService : Service() {
             startCallModeMonitoring()
             return
         }
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastCallEndedHandledMs < 2500L) {
+            return
+        }
+        lastCallEndedHandledMs = now
+
         val wasOngoing = isCallOngoing
         val shouldResume = (wasOngoing || isInterruptedByCall || isInterruptedByAudioFocus) && (pausedDueToInterruption || isInterruptedByCall)
         isCallOngoing = false
@@ -323,29 +330,45 @@ class MediaPlaybackService : Service() {
         pendingResumeRunnable = null
 
         if (shouldResume) {
+            pendingRouteChangeRunnable = null
+            routeChangeHandler.removeCallbacksAndMessages(null)
+
             // Restore playback state immediately so notification, keepalive, and Android system know playback is resuming
-            lastPlayStartTime = SystemClock.elapsedRealtime()
+            lastPlayStartTime = now
             isPlaying = true
             isPlaybackActive = true
             currentPlaybackState = "playing"
-            acquireWakeLock()
-            requestAudioFocus()
-            registerNoisyReceiver()
+            try {
+                acquireWakeLock()
+            } catch (_: Throwable) {}
+            try {
+                requestAudioFocus()
+            } catch (_: Throwable) {}
+            try {
+                registerNoisyReceiver()
+            } catch (_: Throwable) {}
             MainActivity.instance?.setMediaPlaybackActive(true)
-            updateNotification()
+            try {
+                updateNotification()
+            } catch (_: Throwable) {}
 
-            // Wait 600ms for Android audioserver to restore media routing from telecom to media HAL
-            resumeHandler.postDelayed({
-                if (isSystemInCallMode() || isCallOngoing) return@postDelayed
+            // Wait 900ms for Android audioserver & Bluetooth A2DP to restore media routing from telecom HAL
+            val runnable = Runnable {
+                pendingResumeRunnable = null
+                if (isStopping || isSystemInCallMode() || isCallOngoing) return@Runnable
                 val resumePos = if (positionSec > 0L) positionSec else lastPlaybackPositionSec
                 sendMediaCommand("resumeFromCall:$resumePos")
-                MainActivity.instance?.pumpBackgroundWebView()
-            }, 600L)
-        } else {
-            resumeHandler.postDelayed({
-                if (isSystemInCallMode() || isCallOngoing) return@postDelayed
+            }
+            pendingResumeRunnable = runnable
+            resumeHandler.postDelayed(runnable, 900L)
+        } else if (wasOngoing) {
+            val runnable = Runnable {
+                pendingResumeRunnable = null
+                if (isStopping || isSystemInCallMode() || isCallOngoing) return@Runnable
                 sendMediaCommand("audioDeviceChanged")
-            }, 500L)
+            }
+            pendingResumeRunnable = runnable
+            resumeHandler.postDelayed(runnable, 500L)
         }
     }
 
@@ -865,6 +888,7 @@ class MediaPlaybackService : Service() {
             TelephonyManager.CALL_STATE_RINGING,
             TelephonyManager.CALL_STATE_OFFHOOK -> {
                 // Phone call incoming or active!
+                lastCallEndedHandledMs = 0L
                 if (isPlaying || currentPlaybackState == "playing") {
                     pausedDueToInterruption = true
                     isInterruptedByCall = true

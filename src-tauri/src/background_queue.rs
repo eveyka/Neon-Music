@@ -685,16 +685,41 @@ pub(crate) async fn handle_native_media_command(app: &AppHandle, command: &str) 
                 guard.audio_generation,
             )
         };
-        let _ = audio::request(&native_audio, |reply| audio::Command::SetOutputDevice {
+        let _in_flight_guard = InFlightGuard(Arc::clone(&manager.inner));
+        let mut dev_res = audio::request(&native_audio, |reply| audio::Command::SetOutputDevice {
             id: None,
             reply,
         });
-        let _in_flight_guard = InFlightGuard(Arc::clone(&manager.inner));
-        if let Some(track) = meta {
-            if try_load_and_play_track(app, &manager.inner, &track, seq, resume_sec, false).await {
-                return true;
+        if !matches!(dev_res, Ok(Ok(()))) {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            dev_res = audio::request(&native_audio, |reply| audio::Command::SetOutputDevice {
+                id: None,
+                reply,
+            });
+        }
+        let resumed = if matches!(dev_res, Ok(Ok(()))) {
+            if let Some(ref track) = meta {
+                try_load_and_play_track(app, &manager.inner, track, seq, resume_sec, false).await
+                    || try_load_and_play_track(app, &manager.inner, track, seq, 0.0, false).await
+            } else {
+                false
             }
-            return try_load_and_play_track(app, &manager.inner, &track, seq, 0.0, false).await;
+        } else {
+            false
+        };
+        if resumed {
+            return true;
+        }
+        drop(_in_flight_guard);
+        if let Ok(mut guard) = manager.inner.lock() {
+            if guard.audio_generation == seq {
+                guard.last_known_playing = false;
+                if let Some(ref track) = meta {
+                    let pos_i64 = resume_sec.max(0.0).round() as i64;
+                    notify_platform_media(track, false, pos_i64, "paused");
+                }
+                emit_sync_state(app, &guard);
+            }
         }
         return false;
     }
@@ -1343,6 +1368,7 @@ fn commit_native_advance(
     guard.native_advance_count = guard.native_advance_count.saturating_add(1);
     guard.advance_in_flight = false;
     guard.crossfade_miss_at = None;
+    guard.prewarm_retry_after = None;
     guard.js_transition_deadline = None;
     guard.js_transition_started_gen = None;
     if guard.native_advanced_track_ids.last().map(|s| s.as_str()) != Some(&track.track_id) {
@@ -1774,21 +1800,21 @@ pub(crate) fn is_android_app_in_foreground() -> bool {
         let result = env
             .with_local_frame(16, |env| -> jni::errors::Result<bool> {
                 if !ctx.context().is_null() {
-                    let context_obj =
-                        jni::objects::JObject::from_raw(ctx.context() as jni::sys::jobject);
-                    crate::android_cache_classes(env, &context_obj);
-                    std::mem::forget(context_obj);
+                    let context_obj = std::mem::ManuallyDrop::new(
+                        jni::objects::JObject::from_raw(ctx.context() as jni::sys::jobject),
+                    );
+                    crate::android_cache_classes(env, &*context_obj);
                 }
                 let Some(cls_ref) = crate::android_main_activity_class() else {
                     return Ok(false);
                 };
-                let main_cls = jni::objects::JClass::from_raw(cls_ref.as_raw());
+                let main_cls =
+                    std::mem::ManuallyDrop::new(jni::objects::JClass::from_raw(cls_ref.as_raw()));
                 let instance_res = env.get_static_field(
-                    &main_cls,
+                    &*main_cls,
                     "instance",
                     "Lcom/neno/desktop/MainActivity;",
                 );
-                std::mem::forget(main_cls);
                 let Ok(instance_val) = instance_res else {
                     crate::android_clear_exception(env);
                     return Ok(false);
@@ -1847,9 +1873,10 @@ fn notify_platform_media(
         };
         let _ = env.with_local_frame(24, |env| -> jni::errors::Result<()> {
             if !ctx.context().is_null() {
-                let context_obj = JObject::from_raw(ctx.context() as jni::sys::jobject);
-                crate::android_cache_classes(env, &context_obj);
-                std::mem::forget(context_obj);
+                let context_obj = std::mem::ManuallyDrop::new(JObject::from_raw(
+                    ctx.context() as jni::sys::jobject,
+                ));
+                crate::android_cache_classes(env, &*context_obj);
             }
             let Ok(title_j) = env.new_string(&track.title) else {
                 crate::android_clear_exception(env);
@@ -1878,13 +1905,12 @@ fn notify_platform_media(
             let state_obj = JObject::from(state_j);
 
             let invoked_via_activity = if let Some(cls_ref) = crate::android_main_activity_class() {
-                let main_cls = JClass::from_raw(cls_ref.as_raw());
+                let main_cls = std::mem::ManuallyDrop::new(JClass::from_raw(cls_ref.as_raw()));
                 let inst_res = env.get_static_field(
-                    &main_cls,
+                    &*main_cls,
                     "instance",
                     "Lcom/neno/desktop/MainActivity;",
                 );
-                std::mem::forget(main_cls);
                 match inst_res.and_then(|v| v.l()) {
                     Ok(instance_obj) if !instance_obj.is_null() => {
                         let ok = env
@@ -1922,14 +1948,17 @@ fn notify_platform_media(
                 let context_ptr = ctx.context();
                 if !context_ptr.is_null() {
                     if let Some(svc_ref) = crate::android_media_service_class() {
-                        let context_obj = JObject::from_raw(context_ptr as jni::sys::jobject);
-                        let service_cls = JClass::from_raw(svc_ref.as_raw());
+                        let context_obj = std::mem::ManuallyDrop::new(JObject::from_raw(
+                            context_ptr as jni::sys::jobject,
+                        ));
+                        let service_cls =
+                            std::mem::ManuallyDrop::new(JClass::from_raw(svc_ref.as_raw()));
                         let res = env.call_static_method(
-                            &service_cls,
+                            &*service_cls,
                             "startOrUpdateFromNative",
                             "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;JJLjava/lang/String;)V",
                             &[
-                                JValue::Object(&context_obj),
+                                JValue::Object(&*context_obj),
                                 JValue::Object(&title_obj),
                                 JValue::Object(&artist_obj),
                                 JValue::Bool(u8::from(is_playing)),
@@ -1942,8 +1971,6 @@ fn notify_platform_media(
                         if res.is_err() {
                             crate::android_clear_exception(env);
                         }
-                        std::mem::forget(service_cls);
-                        std::mem::forget(context_obj);
                     }
                 }
             }

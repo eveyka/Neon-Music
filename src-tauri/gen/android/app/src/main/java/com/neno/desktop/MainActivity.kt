@@ -12,6 +12,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : TauriActivity() {
 
@@ -429,10 +430,18 @@ class MainActivity : TauriActivity() {
         }
 
         runOnUiThread {
-            var handledByJs = false
+            val handledByJs = AtomicBoolean(false)
+            val fallbackDelayMs = if (
+                command.startsWith("resumeFromCall:") ||
+                command == "audioDeviceChanged"
+            ) {
+                1800L
+            } else {
+                650L
+            }
             val nativeFallbackRunnable = if (supportsNativeFallback) {
                 Runnable {
-                    if (!handledByJs) {
+                    if (handledByJs.compareAndSet(false, true)) {
                         nativeCommandExecutor.execute {
                             try {
                                 nativeMediaCommand(command)
@@ -443,7 +452,7 @@ class MainActivity : TauriActivity() {
             } else {
                 null
             }
-            nativeFallbackRunnable?.let { backgroundKeepaliveHandler.postDelayed(it, 650L) }
+            nativeFallbackRunnable?.let { backgroundKeepaliveHandler.postDelayed(it, fallbackDelayMs) }
 
             val wv = resolveWebView()
             if (wv == null) {
@@ -463,7 +472,7 @@ class MainActivity : TauriActivity() {
                     it.resumeTimers()
                     it.evaluateJavascript(js) { result ->
                         if (result == "\"ok\"") {
-                            handledByJs = true
+                            handledByJs.set(true)
                             nativeFallbackRunnable?.let { r -> backgroundKeepaliveHandler.removeCallbacks(r) }
                         }
                     }

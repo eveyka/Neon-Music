@@ -6979,7 +6979,13 @@ pub(crate) fn android_media_service_class() -> Option<&'static jni::objects::Glo
 }
 
 #[cfg(target_os = "android")]
+static ANDROID_OUTPUT_SAMPLE_RATE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "android")]
 pub(crate) fn android_output_sample_rate() -> Option<u32> {
+    if let Some(&cached) = ANDROID_OUTPUT_SAMPLE_RATE.get() {
+        return Some(cached);
+    }
     let ctx = ndk_context::android_context();
     let vm_ptr = ctx.vm();
     let context_ptr = ctx.context();
@@ -6990,18 +6996,20 @@ pub(crate) fn android_output_sample_rate() -> Option<u32> {
     let mut env = vm.attach_current_thread().ok()?;
     let result = env
         .with_local_frame(16, |env| -> jni::errors::Result<Option<u32>> {
-            let context_obj =
-                unsafe { jni::objects::JObject::from_raw(context_ptr as jni::sys::jobject) };
+            // Borrowed global ref: wrap in ManuallyDrop immediately so early `?` returns never
+            // drop it and invoke DeleteLocalRef on an ART GlobalRef.
+            let context_obj = std::mem::ManuallyDrop::new(unsafe {
+                jni::objects::JObject::from_raw(context_ptr as jni::sys::jobject)
+            });
             let service_name = env.new_string("audio")?;
             let audio_mgr = env
                 .call_method(
-                    &context_obj,
+                    &*context_obj,
                     "getSystemService",
                     "(Ljava/lang/String;)Ljava/lang/Object;",
                     &[jni::objects::JValue::Object(&service_name)],
                 )?
                 .l();
-            std::mem::forget(context_obj);
             let Ok(audio_mgr) = audio_mgr else {
                 android_clear_exception(env);
                 return Ok(None);
@@ -7038,6 +7046,9 @@ pub(crate) fn android_output_sample_rate() -> Option<u32> {
             None
         });
     android_clear_exception(&mut env);
+    if let Some(rate) = result {
+        let _ = ANDROID_OUTPUT_SAMPLE_RATE.set(rate);
+    }
     result
 }
 

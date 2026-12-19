@@ -1344,7 +1344,7 @@ export function SettingsPage({
           })}
         </nav>
 
-        <div className="flex min-h-0 w-full min-w-0 max-w-full md:max-w-2xl flex-1 flex-col pb-36 md:pb-8">
+        <div className="flex min-h-0 w-full min-w-0 max-w-full md:max-w-2xl flex-1 flex-col pb-8">
 
       {activeTab === "about" && (
         <div className="flex flex-col gap-5" role="tabpanel" aria-label="About settings">

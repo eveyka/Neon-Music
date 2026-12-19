@@ -402,7 +402,7 @@ const SleepTimerButton = memo(function SleepTimerButton({ onClick }: SleepTimerB
       type="button"
       onClick={onClick}
       className={cn(
-        "relative flex size-10 items-center justify-center rounded-full transition-all active:scale-90",
+        "relative flex size-10 items-center justify-center rounded-full transition-[transform,opacity,background-color,border-color,color] active:scale-90",
         isSleepActive
           ? "text-primary font-bold bg-primary/20"
           : "text-white/90 hover:text-white",
@@ -2022,7 +2022,7 @@ function MobileNowPlayingModalBody({
                   type="button"
                   onClick={() => handleSetAudioMode("audio")}
                   className={cn(
-                    "flex h-7 px-3.5 items-center justify-center rounded-full text-xs font-semibold tracking-tight transition-all active:scale-95",
+                    "flex h-7 px-3.5 items-center justify-center rounded-full text-xs font-semibold tracking-tight transition-[transform,opacity,background-color,border-color,color] active:scale-95",
                     audioMode === "audio"
                       ? "bg-white/25 text-white shadow-sm"
                       : "text-white/60 hover:text-white/90",
@@ -2038,7 +2038,7 @@ function MobileNowPlayingModalBody({
                   type="button"
                   onClick={() => handleSetAudioMode("video")}
                   className={cn(
-                    "flex h-7 px-3.5 items-center justify-center rounded-full text-xs font-semibold tracking-tight transition-all active:scale-95",
+                    "flex h-7 px-3.5 items-center justify-center rounded-full text-xs font-semibold tracking-tight transition-[transform,opacity,background-color,border-color,color] active:scale-95",
                     audioMode === "video"
                       ? "bg-white/25 text-white shadow-sm"
                       : "text-white/60 hover:text-white/90",
@@ -2088,7 +2088,7 @@ function MobileNowPlayingModalBody({
                       onTouchEnd={handleArtworkTouchEnd}
                       className={cn(
                         "select-none cursor-pointer bg-black overflow-hidden",
-                        audioMode !== "video" && "transition-all duration-200",
+                        audioMode !== "video" && "transition-[transform,opacity,background-color,border-color,color] duration-200",
                         audioMode === "video" && isVideoFullscreen
                           ? "fixed inset-0 z-50 rounded-none border-none"
                           : cn(
@@ -2309,7 +2309,7 @@ function MobileNowPlayingModalBody({
                                       e.stopPropagation();
                                       handleSetAudioMode("audio");
                                     }}
-                                    className="rounded-full bg-white/15 hover:bg-white/25 border border-white/20 px-3.5 py-1.5 text-xs font-semibold text-white active:scale-95 transition-all"
+                                    className="rounded-full bg-white/15 hover:bg-white/25 border border-white/20 px-3.5 py-1.5 text-xs font-semibold text-white active:scale-95 transition-[transform,opacity,background-color,border-color,color]"
                                   >
                                     Switch to Song
                                   </button>
@@ -2330,7 +2330,7 @@ function MobileNowPlayingModalBody({
                       {skipAnimation && (
                         <div
                           className={cn(
-                            "absolute inset-y-0 w-1/2 z-30 flex flex-col items-center justify-center pointer-events-none select-none transition-all duration-200",
+                            "absolute inset-y-0 w-1/2 z-30 flex flex-col items-center justify-center pointer-events-none select-none transition-[transform,opacity,background-color,border-color,color] duration-200",
                             skipAnimation.side === "left"
                               ? "left-0 bg-gradient-to-r from-black/80 via-black/45 to-transparent rounded-l-2xl"
                               : "right-0 bg-gradient-to-l from-black/80 via-black/45 to-transparent rounded-r-2xl",
@@ -2510,7 +2510,7 @@ function MobileNowPlayingModalBody({
                         onTouchStart={(e) => e.stopPropagation()}
                         onTouchEnd={(e) => e.stopPropagation()}
                         className={cn(
-                          "relative flex size-11 items-center justify-center rounded-full transition-all active:scale-85 duration-150 ease-out",
+                          "relative flex size-11 items-center justify-center rounded-full transition-[transform,opacity,background-color,border-color,color] active:scale-85 duration-150 ease-out",
                           isShuffle
                             ? "text-primary bg-white/[0.14] shadow-xs"
                             : "text-white/65 hover:text-white hover:bg-white/[0.06]",
@@ -2537,7 +2537,7 @@ function MobileNowPlayingModalBody({
                         }}
                         onTouchStart={(e) => e.stopPropagation()}
                         onTouchEnd={(e) => e.stopPropagation()}
-                        className="flex size-12 items-center justify-center text-white transition-all active:scale-85 active:opacity-80 duration-100 ease-out hover:opacity-80"
+                        className="flex size-12 items-center justify-center text-white transition-[transform,opacity,background-color,border-color,color] active:scale-85 active:opacity-80 duration-100 ease-out hover:opacity-80"
                         aria-label="Previous track"
                       >
                         <SkipPreviousIcon size={32} />
@@ -2575,7 +2575,7 @@ function MobileNowPlayingModalBody({
                         }}
                         onTouchStart={(e) => e.stopPropagation()}
                         onTouchEnd={(e) => e.stopPropagation()}
-                        className="flex size-12 items-center justify-center text-white transition-all active:scale-85 active:opacity-80 duration-100 ease-out hover:opacity-80"
+                        className="flex size-12 items-center justify-center text-white transition-[transform,opacity,background-color,border-color,color] active:scale-85 active:opacity-80 duration-100 ease-out hover:opacity-80"
                         aria-label="Next track"
                       >
                         <SkipNextIcon size={32} />
@@ -2591,7 +2591,7 @@ function MobileNowPlayingModalBody({
                         onTouchStart={(e) => e.stopPropagation()}
                         onTouchEnd={(e) => e.stopPropagation()}
                         className={cn(
-                          "relative flex size-11 items-center justify-center rounded-full transition-all active:scale-85 duration-150 ease-out",
+                          "relative flex size-11 items-center justify-center rounded-full transition-[transform,opacity,background-color,border-color,color] active:scale-85 duration-150 ease-out",
                           isRepeatAll || isRepeatOne
                             ? "text-primary bg-white/[0.14] shadow-xs"
                             : "text-white/65 hover:text-white hover:bg-white/[0.06]",
@@ -2653,7 +2653,7 @@ function MobileNowPlayingModalBody({
                         <button
                           type="button"
                           onClick={() => setLyricsReloadToken((t) => t + 1)}
-                          className="mt-1 flex items-center gap-1.5 rounded-full bg-white/10 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-white/20 active:scale-95 transition-all"
+                          className="mt-1 flex items-center gap-1.5 rounded-full bg-white/10 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-white/20 active:scale-95 transition-[transform,opacity,background-color,border-color,color]"
                         >
                           <RefreshIcon size={13} />
                           Retry
@@ -2792,7 +2792,7 @@ function MobileNowPlayingModalBody({
                     <button
                       type="button"
                       onClick={resumeLyricsFollow}
-                      className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 rounded-full bg-black/80 border border-white/20 px-3.5 py-1.5 text-xs font-semibold text-white shadow-lg active:scale-95 active:opacity-80 transition-all"
+                      className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 rounded-full bg-black/80 border border-white/20 px-3.5 py-1.5 text-xs font-semibold text-white shadow-lg active:scale-95 active:opacity-80 transition-[transform,opacity,background-color,border-color,color]"
                     >
                       <RefreshIcon size={13} />
                       Back to current line
@@ -2807,7 +2807,7 @@ function MobileNowPlayingModalBody({
                       <button
                         type="button"
                         onClick={() => setLyricsReloadToken((t) => t + 1)}
-                        className="flex items-center gap-1 rounded-full bg-white/[0.08] px-2 py-1 text-[10px] font-semibold text-white/80 hover:bg-white/15 active:scale-95 transition-all"
+                        className="flex items-center gap-1 rounded-full bg-white/[0.08] px-2 py-1 text-[10px] font-semibold text-white/80 hover:bg-white/15 active:scale-95 transition-[transform,opacity,background-color,border-color,color]"
                         title="Reload lyrics"
                       >
                         <RefreshIcon size={11} />
@@ -2821,7 +2821,7 @@ function MobileNowPlayingModalBody({
                           type="button"
                           onClick={() => setShowTranslatePicker((prev) => !prev)}
                           className={cn(
-                            "flex items-center gap-1 rounded-full px-2 py-1 text-[10px] font-semibold border transition-all",
+                            "flex items-center gap-1 rounded-full px-2 py-1 text-[10px] font-semibold border transition-[transform,opacity,background-color,border-color,color]",
                             translationLang !== TRANSLATION_OFF
                               ? "bg-primary/25 text-primary border-primary/40"
                               : "bg-white/[0.08] text-white/75 border-transparent hover:bg-white/15",
@@ -3098,7 +3098,7 @@ function MobileNowPlayingModalBody({
                       type="button"
                       onClick={handleSaveQueueAsPlaylist}
                       disabled={saveStatus !== "idle"}
-                      className="flex items-center gap-1.5 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 px-3 py-1.5 text-xs font-semibold text-white transition-all active:scale-95 disabled:opacity-50"
+                      className="flex items-center gap-1.5 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 px-3 py-1.5 text-xs font-semibold text-white transition-[transform,opacity,background-color,border-color,color] active:scale-95 disabled:opacity-50"
                     >
                       <BookmarkIcon size={13} />
                       <span>
@@ -3112,7 +3112,7 @@ function MobileNowPlayingModalBody({
                     <button
                       type="button"
                       onClick={() => setQueueSheetState("collapsed")}
-                      className="flex size-7 items-center justify-center rounded-full bg-white/10 hover:bg-white/20 text-white/80 transition-all active:scale-90"
+                      className="flex size-7 items-center justify-center rounded-full bg-white/10 hover:bg-white/20 text-white/80 transition-[transform,opacity,background-color,border-color,color] active:scale-90"
                       aria-label="Collapse queue"
                     >
                       <ChevronDownIcon size={16} />

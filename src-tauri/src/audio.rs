@@ -1391,21 +1391,21 @@ pub(crate) fn notify_android_media_command(command: &str) {
         };
         let _ = env.with_local_frame(16, |env| -> jni::errors::Result<()> {
             if !ctx.context().is_null() {
-                let context_obj =
-                    jni::objects::JObject::from_raw(ctx.context() as jni::sys::jobject);
-                crate::android_cache_classes(env, &context_obj);
-                std::mem::forget(context_obj);
+                let context_obj = std::mem::ManuallyDrop::new(jni::objects::JObject::from_raw(
+                    ctx.context() as jni::sys::jobject,
+                ));
+                crate::android_cache_classes(env, &*context_obj);
             }
             let Some(cls_ref) = crate::android_main_activity_class() else {
                 return Ok(());
             };
-            let main_activity_class = jni::objects::JClass::from_raw(cls_ref.as_raw());
+            let main_activity_class =
+                std::mem::ManuallyDrop::new(jni::objects::JClass::from_raw(cls_ref.as_raw()));
             let inst_res = env.get_static_field(
-                &main_activity_class,
+                &*main_activity_class,
                 "instance",
                 "Lcom/neno/desktop/MainActivity;",
             );
-            std::mem::forget(main_activity_class);
             match inst_res.and_then(|v| v.l()) {
                 Ok(instance_obj) if !instance_obj.is_null() => {
                     if let Ok(cmd_str) = env.new_string(command) {
