@@ -52,57 +52,6 @@
                 <!-- AndroidTV support -->
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
-
-            <!-- Verified Android App Link (https://eveyka.github.io/Neon-Music/open) -->
-            <intent-filter android:autoVerify="true">
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data
-                    android:scheme="https"
-                    android:host="eveyka.github.io"
-                    android:pathPrefix="/Neon-Music/open" />
-            </intent-filter>
-
-            <!-- Custom URL Scheme (neonmusic://) -->
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="neonmusic" />
-            </intent-filter>
-
-            <!-- Open YouTube Music links directly in Neon Music (all paths) -->
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="https" android:host="music.youtube.com" />
-            </intent-filter>
-
-            <!-- Open short youtu.be links directly in Neon Music (all paths) -->
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="https" android:host="youtu.be" />
-            </intent-filter>
-
-            <!-- Open YouTube /watch links directly in Neon Music -->
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="https" android:host="www.youtube.com" android:pathPrefix="/watch" />
-                <data android:scheme="https" android:host="m.youtube.com" android:pathPrefix="/watch" />
-            </intent-filter>
-
-            <!-- Share any text/link from WhatsApp, YouTube, or Chrome to Neon Music -->
-            <intent-filter>
-                <action android:name="android.intent.action.SEND" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="text/plain" />
-            </intent-filter>
         </activity>
 
         <provider

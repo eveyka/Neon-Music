@@ -1,0 +1,29 @@
+name: Delete v1.0.2 and v1.0.3 Releases
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/delete-old-releases.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  delete:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete v1.0.2 and v1.0.3 releases and tags
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          for tag in v1.0.2 v1.0.3; do
+            if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo "Deleting release $tag"
+              gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
+            else
+              echo "Release $tag not found; skipping."
+            fi
+          done

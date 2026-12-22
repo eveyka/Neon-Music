@@ -47,7 +47,6 @@ import { TrackArtwork } from "../TrackArtwork";
 import { LyricsShareModal } from "../LyricsShareModal";
 import { getArtworkUrlCandidates } from "../../../datasource/youtube/artwork";
 import { shareContent } from "../../../internal/share";
-import { buildTrackShareUrl } from "../../links";
 import { triggerLightHaptic } from "../../utils/haptics";
 import { SeekBar } from "../player/SeekBar";
 import { useTrackContextMenu } from "../TrackContextMenu";
@@ -1845,7 +1844,7 @@ function MobileNowPlayingModalBody({
   const handleShare = async (e: React.MouseEvent) => {
     e.stopPropagation();
     if (!currentTrack) return;
-    const shareUrl = buildTrackShareUrl(currentTrack);
+    const shareUrl = `https://music.youtube.com/watch?v=${encodeURIComponent(currentTrack.id)}`;
     const result = await shareContent({
       title: currentTrack.title,
       text: `Listening to ${currentTrack.title} by ${currentTrack.artist}`,

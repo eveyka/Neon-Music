@@ -3,7 +3,6 @@ import { AnimatePresence, motion, MotionConfig } from "motion/react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Album, Artist, Playlist, SearchResults, SpeedDialItem, Track } from "../datasource/types";
 import { looksLikeYouTubeLink } from "../datasource/youtube/links";
-import { parseDeepLink } from "../player/deepLink";
 import { useDisableContextMenu } from "./hooks/useDisableContextMenu";
 import { HomePage } from "./pages/HomePage";
 
@@ -125,7 +124,7 @@ import {
   getCurrentWindow,
   primaryMonitor,
 } from "@tauri-apps/api/window";
-import { logInternalError, logInternalWarn } from "../internal/logging";
+import { logInternalWarn } from "../internal/logging";
 import { PhysicalPosition } from "@tauri-apps/api/dpi";
 import {
   destroyMiniPlayerWindow,
@@ -913,120 +912,6 @@ export default function App() {
       delete win.__zuno_handle_android_back;
     };
   }, []);
-
-  const [pendingDeepLinkUrl, setPendingDeepLinkUrl] = useState<string | null>(null);
-  const deepLinkPlayTimerRef = useRef<number | null>(null);
-  const bootReadyForDeepLinkRef = useRef(false);
-  bootReadyForDeepLinkRef.current = loadingScreenState === "hidden" && !showKeychainNotice;
-
-  useEffect(() => {
-    return () => {
-      if (deepLinkPlayTimerRef.current !== null) {
-        window.clearTimeout(deepLinkPlayTimerRef.current);
-        deepLinkPlayTimerRef.current = null;
-      }
-    };
-  }, []);
-
-  const deepLinkHandlerRef = useRef<(url: string) => "ok" | "ignored">(() => "ignored");
-  deepLinkHandlerRef.current = (rawUrl: string) => {
-    try {
-      const parsed = parseDeepLink(rawUrl);
-      if (!parsed) return "ignored";
-
-      if (parsed.kind === "track") {
-        const initialTrack: Track = {
-          id: parsed.videoId,
-          source: "youtube",
-          title: parsed.title || "Loading...",
-          artist: parsed.artist || "YouTube Music",
-          artworkUrl: `https://i.ytimg.com/vi/${parsed.videoId}/hqdefault.jpg`,
-        };
-        if (deepLinkPlayTimerRef.current !== null) {
-          window.clearTimeout(deepLinkPlayTimerRef.current);
-        }
-        deepLinkPlayTimerRef.current = window.setTimeout(() => {
-          deepLinkPlayTimerRef.current = null;
-          void playerController
-            .playTrackById(parsed.videoId, undefined, true, false, undefined, { initialTrack })
-            .catch((err) => {
-              logInternalError("App.deepLink playTrackById failed", err);
-            });
-          if (isMobile) {
-            playerUIStore.setMobileNowPlayingOpen(true);
-          }
-        }, 150);
-        return "ok";
-      }
-
-      if (parsed.kind === "playlist") {
-        handleNavigatePlaylist({
-          id: parsed.playlistId,
-          title: parsed.title || "Playlist",
-          owner: "YouTube Music",
-          isSaved: false,
-        });
-        return "ok";
-      }
-
-      if (parsed.kind === "album") {
-        handleNavigateAlbum({
-          id: parsed.albumId,
-          title: parsed.title || "Album",
-          artist: "YouTube Music",
-        });
-        return "ok";
-      }
-
-      if (parsed.kind === "artist") {
-        handleOpenArtist({
-          id: parsed.artistId,
-          name: parsed.name || "Artist",
-        });
-        return "ok";
-      }
-
-      return "ignored";
-    } catch (err) {
-      logInternalError("App.deepLink failed", err);
-      return "ignored";
-    }
-  };
-
-  useEffect(() => {
-    const win = window as unknown as {
-      __neno_handle_deep_link?: (url: string) => string;
-      AndroidMediaBridge?: { consumePendingDeepLink?: () => string | null };
-    };
-    win.__neno_handle_deep_link = (url: string) => {
-      if (!bootReadyForDeepLinkRef.current) {
-        setPendingDeepLinkUrl(url);
-        return "ok";
-      }
-      return deepLinkHandlerRef.current(url);
-    };
-
-    try {
-      const pending = win.AndroidMediaBridge?.consumePendingDeepLink?.();
-      if (pending) {
-        setPendingDeepLinkUrl(pending);
-      }
-    } catch (err) {
-      logInternalError("App.consumePendingDeepLink failed", err);
-    }
-
-    return () => {
-      delete win.__neno_handle_deep_link;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!pendingDeepLinkUrl) return;
-    if (loadingScreenState !== "hidden" || showKeychainNotice) return;
-    const url = pendingDeepLinkUrl;
-    setPendingDeepLinkUrl(null);
-    deepLinkHandlerRef.current(url);
-  }, [loadingScreenState, pendingDeepLinkUrl, showKeychainNotice]);
 
   useEffect(() => {
     if (showKeychainNotice) return;
