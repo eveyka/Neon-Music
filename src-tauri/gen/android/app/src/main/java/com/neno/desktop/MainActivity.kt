@@ -200,12 +200,14 @@ class MainActivity : TauriActivity() {
         }
     }
 
-    private fun handleIncomingDeepLink(intent: Intent?) {
+    private fun handleIncomingDeepLink(intent: Intent?, dispatchNow: Boolean = true) {
         val url = extractDeepLinkFromIntent(intent) ?: return
         pendingDeepLinkUrl = url
-        runOnUiThread {
+        if (!dispatchNow) return
+        window.decorView.postDelayed({
             try {
-                val wv = resolveWebView() ?: return@runOnUiThread
+                if (!isActivityResumed) return@postDelayed
+                val wv = resolveWebView() ?: return@postDelayed
                 val quotedUrl = org.json.JSONObject.quote(url)
                 wv.evaluateJavascript(
                     "(function(){ if (typeof window.__neno_handle_deep_link === 'function') { return window.__neno_handle_deep_link($quotedUrl); } return 'pending'; })()"
@@ -217,7 +219,7 @@ class MainActivity : TauriActivity() {
                     }
                 }
             } catch (_: Throwable) {}
-        }
+        }, 200L)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -295,7 +297,7 @@ class MainActivity : TauriActivity() {
         } catch (_: Throwable) {}
 
         try {
-            handleIncomingDeepLink(intent)
+            handleIncomingDeepLink(intent, dispatchNow = false)
         } catch (_: Throwable) {}
     }
 
@@ -310,9 +312,13 @@ class MainActivity : TauriActivity() {
 
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
-        setIntent(intent)
-        handleIncomingDeepLink(intent)
-        syncForegroundBackgroundState()
+        try {
+            setIntent(intent)
+            syncForegroundBackgroundState()
+            handleIncomingDeepLink(intent, dispatchNow = true)
+        } catch (e: Throwable) {
+            e.printStackTrace()
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -614,6 +620,16 @@ class MainActivity : TauriActivity() {
             val url = activity.pendingDeepLinkUrl
             activity.pendingDeepLinkUrl = null
             return url
+        }
+
+        @JavascriptInterface
+        fun getLastCrashLog(): String {
+            return try {
+                val file = java.io.File(activity.filesDir, "last_crash.log")
+                if (file.exists()) file.readText() else ""
+            } catch (_: Throwable) {
+                ""
+            }
         }
 
         @JavascriptInterface
