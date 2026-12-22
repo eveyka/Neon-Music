@@ -7,6 +7,7 @@ import {
 } from "../../internal/durableLocalSetting";
 import { logInternalWarn } from "../../internal/logging";
 import { playerController } from "../../player/playerStore";
+import { usesRustAudioEngine } from "./audioEngine";
 
 export type AudioEffectPresetId = "normal" | "slowed-reverb" | "lofi" | "nightcore" | "custom";
 
@@ -110,6 +111,8 @@ function isAudioEffectsSettings(value: unknown): value is AudioEffectsSettings {
 
 function pushToEngine(settings: AudioEffectsSettings): void {
   playerController.setPlaybackRate(settings.speed);
+  const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+  if (!inTauri || !usesRustAudioEngine()) return;
   void invoke("native_audio_set_reverb", {
     enabled: settings.reverbEnabled && settings.reverbMix > 0.001,
     mix: settings.reverbMix,

@@ -44,6 +44,7 @@ import type { PlayerSession } from "../../../player/PlayerController";
 import type { Artist, Lyrics, Track } from "../../../datasource/types";
 import { resolveTrackArtistEntries, useArtistNavigation } from "../ArtistLinks";
 import { TrackArtwork } from "../TrackArtwork";
+import { LyricsShareModal } from "../LyricsShareModal";
 import { getArtworkUrlCandidates } from "../../../datasource/youtube/artwork";
 import { shareContent } from "../../../internal/share";
 import { triggerLightHaptic } from "../../utils/haptics";
@@ -1100,7 +1101,41 @@ function MobileNowPlayingModalBody({
   const [lyricsReloadToken, setLyricsReloadToken] = useState(0);
   const [isLyricsFollowPaused, setIsLyricsFollowPaused] = useState(false);
   const [showTranslatePicker, setShowTranslatePicker] = useState(false);
+  const [isLyricsSelectionMode, setIsLyricsSelectionMode] = useState(false);
+  const [selectedLyricsIndices, setSelectedLyricsIndices] = useState<number[]>([]);
+  const [isLyricsShareOpen, setIsLyricsShareOpen] = useState(false);
   const lyricsContainerRef = useRef<HTMLDivElement>(null);
+
+  const handleToggleSelectLyricLine = useCallback(
+    (index: number) => {
+      const text = lyrics?.lines[index]?.text?.trim();
+      if (!text) return;
+      triggerLightHaptic();
+      setSelectedLyricsIndices((prev) => {
+        if (prev.length === 0) return [index];
+        if (prev.includes(index)) {
+          const min = prev[0];
+          const max = prev[prev.length - 1];
+          if (index === min) return prev.slice(1);
+          if (index === max) return prev.slice(0, -1);
+          return [index];
+        }
+        const min = prev[0];
+        const max = prev[prev.length - 1];
+        const nextMin = Math.min(min, index);
+        const nextMax = Math.max(max, index);
+        if (nextMax - nextMin + 1 <= 5) {
+          const range: number[] = [];
+          for (let i = nextMin; i <= nextMax; i += 1) {
+            if (lyrics?.lines[i]?.text?.trim()) range.push(i);
+          }
+          return range.slice(0, 5);
+        }
+        return [index];
+      });
+    },
+    [lyrics],
+  );
   const lyricsLineRefs = useRef<Array<HTMLDivElement | null>>([]);
   const isLyricsUserScrollingRef = useRef(false);
   const userScrollResumeTimerRef = useRef<number | null>(null);
@@ -1124,6 +1159,12 @@ function MobileNowPlayingModalBody({
   );
 
   const currentTrack = state.currentTrack;
+
+  useEffect(() => {
+    setIsLyricsSelectionMode(false);
+    setSelectedLyricsIndices([]);
+    setIsLyricsShareOpen(false);
+  }, [currentTrack?.id, audioMode]);
   const lyricsOffset = useLyricsOffset(currentTrack?.id);
   const lyricsFontScale = useLyricsFontScale();
   const translationLang = useLyricsTranslationLang();
@@ -3345,6 +3386,10 @@ function MobileNowPlayingModalBody({
                               }}
                               dir={isArabic ? "rtl" : "ltr"}
                               onClick={() => {
+                                if (isLyricsSelectionMode) {
+                                  handleToggleSelectLyricLine(index);
+                                  return;
+                                }
                                 if (isSeekable && typeof line.startTimeSec === "number") {
                                   resumeLyricsFollow();
                                   void playerController.seekTo(
@@ -3352,10 +3397,18 @@ function MobileNowPlayingModalBody({
                                   );
                                 }
                               }}
-                              style={{ opacity: lineOpacity }}
+                              style={{
+                                opacity: isLyricsSelectionMode
+                                  ? selectedLyricsIndices.includes(index)
+                                    ? 1
+                                    : 0.72
+                                  : lineOpacity,
+                              }}
                               className={cn(
-                                "relative transition-[opacity,transform,color] duration-300 ease-out select-text text-start leading-[1.25] tracking-[-0.02em] text-white",
-                                isSeekable ? "cursor-pointer" : "cursor-default",
+                                "relative transition-[opacity,transform,color,background-color] duration-300 ease-out text-start leading-[1.25] tracking-[-0.02em] text-white",
+                                isLyricsSelectionMode ? "select-none cursor-pointer" : "select-text",
+                                !isLyricsSelectionMode && (isSeekable ? "cursor-pointer" : "cursor-default"),
+                                isLyricsSelectionMode && selectedLyricsIndices.includes(index) && "rounded-xl bg-primary/20 px-3 -mx-3 py-1 ring-1 ring-primary/40",
                                 isActive
                                   ? "font-bold scale-[1.03] origin-left"
                                   : "font-semibold",
@@ -3412,15 +3465,44 @@ function MobileNowPlayingModalBody({
                     )}
                   </div>
 
-                  {isLyricsFollowPaused && isSyncedLyrics(lyrics) && lyricsActiveIndex >= 0 && (
-                    <button
-                      type="button"
-                      onClick={resumeLyricsFollow}
-                      className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 rounded-full bg-black/80 border border-white/20 px-3.5 py-1.5 text-xs font-semibold text-white shadow-lg active:scale-95 active:opacity-80 transition-[transform,opacity,background-color,border-color,color]"
-                    >
-                      <RefreshIcon size={13} />
-                      Back to current line
-                    </button>
+                  {isLyricsSelectionMode ? (
+                    <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 rounded-full bg-[#18181d]/95 border border-white/15 px-3.5 py-2 text-xs font-semibold text-white shadow-2xl whitespace-nowrap">
+                      <span className="tabular-nums text-white/85">
+                        {selectedLyricsIndices.length} / 5 selected
+                      </span>
+                      <button
+                        type="button"
+                        disabled={selectedLyricsIndices.length === 0}
+                        onClick={() => {
+                          triggerLightHaptic();
+                          setIsLyricsShareOpen(true);
+                        }}
+                        className="rounded-full bg-primary px-3 py-1 text-[11px] font-bold text-primary-foreground active:scale-95 disabled:opacity-40"
+                      >
+                        Create Card
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsLyricsSelectionMode(false);
+                          setSelectedLyricsIndices([]);
+                        }}
+                        className="rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white/80 hover:bg-white/20 active:scale-95"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    isLyricsFollowPaused && isSyncedLyrics(lyrics) && lyricsActiveIndex >= 0 && (
+                      <button
+                        type="button"
+                        onClick={resumeLyricsFollow}
+                        className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 rounded-full bg-black/80 border border-white/20 px-3.5 py-1.5 text-xs font-semibold text-white shadow-lg active:scale-95 active:opacity-80 transition-[transform,opacity,background-color,border-color,color]"
+                      >
+                        <RefreshIcon size={13} />
+                        Back to current line
+                      </button>
+                    )
                   )}
                 </div>
 
@@ -3501,6 +3583,30 @@ function MobileNowPlayingModalBody({
                     </div>
 
                     <div className="flex items-center gap-1.5">
+                      {currentTrack && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            triggerLightHaptic();
+                            setIsLyricsSelectionMode((prev) => {
+                              if (prev) setSelectedLyricsIndices([]);
+                              return !prev;
+                            });
+                          }}
+                          className={cn(
+                            "flex items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-semibold border active:scale-95 transition-[transform,background-color,border-color,color]",
+                            isLyricsSelectionMode
+                              ? "bg-primary text-primary-foreground border-primary"
+                              : "bg-white/[0.08] text-white/85 border-transparent hover:bg-white/15",
+                          )}
+                          aria-pressed={isLyricsSelectionMode}
+                          aria-label={isLyricsSelectionMode ? "Cancel lyrics share selection" : "Share lyrics"}
+                        >
+                          <ShareIcon size={11} />
+                          <span>{isLyricsSelectionMode ? "Cancel" : "Share"}</span>
+                        </button>
+                      )}
+
                       {/* Font Size Scale Stepper */}
                       <div className="flex items-center rounded-full bg-white/[0.08] px-1 py-0.5">
                         <button
@@ -3814,6 +3920,18 @@ function MobileNowPlayingModalBody({
           onClose={() => setIsAudioSheetOpen(false)}
           onQualityChanged={handleQualityChanged}
         />
+
+        {/* Lyrics Quote Share Card Modal */}
+        {currentTrack && (
+          <LyricsShareModal
+            isOpen={isLyricsShareOpen}
+            track={currentTrack}
+            lines={selectedLyricsIndices
+              .map((idx) => lyrics?.lines[idx]?.text ?? "")
+              .filter(Boolean)}
+            onClose={() => setIsLyricsShareOpen(false)}
+          />
+        )}
     </>
   );
 }

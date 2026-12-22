@@ -514,12 +514,14 @@ export function StatsPage({
               {stats.topArtists.map((artist, idx) => {
                 const maxCount = stats.topArtists[0]?.count || 1;
                 const pct = Math.max(10, Math.round((artist.count / maxCount) * 100));
+                const canOpenArtist = Boolean(onOpenArtist && artist.id);
                 return (
                   <button
                     key={`${artist.id || artist.name}-${idx}`}
                     type="button"
+                    disabled={!canOpenArtist}
                     onClick={() => {
-                      if (!onOpenArtist) return;
+                      if (!onOpenArtist || !artist.id) return;
                       triggerLightHaptic();
                       onOpenArtist({
                         id: artist.id,
@@ -527,7 +529,12 @@ export function StatsPage({
                         artworkUrl: artist.artworkUrl,
                       });
                     }}
-                    className="flex items-center gap-3 rounded-xl px-2 py-2 text-left hover:bg-white/[0.06] active:scale-[0.99] transition-[transform,background-color]"
+                    className={cn(
+                      "flex items-center gap-3 rounded-xl px-2 py-2 text-left transition-[transform,background-color]",
+                      canOpenArtist
+                        ? "cursor-pointer hover:bg-white/[0.06] active:scale-[0.99]"
+                        : "cursor-default",
+                    )}
                   >
                     <span className="w-5 text-center text-xs font-extrabold tabular-nums text-primary">
                       {idx + 1}

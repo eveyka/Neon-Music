@@ -27,7 +27,20 @@ class MusicWidgetProvider : AppWidgetProvider() {
         private const val KEY_IS_PLAYING = "is_playing"
         private const val MAX_WIDGET_ARTWORK_PX = 200
 
+        private val stateLock = Any()
+        private var lastTitle: String? = null
+        private var lastArtist: String? = null
+        private var lastIsPlaying: Boolean? = null
+        private var lastArtworkSignature: String? = null
+
+        private fun artworkSignature(artwork: Bitmap?): String {
+            if (artwork == null || artwork.isRecycled) return "none"
+            return "${System.identityHashCode(artwork)}:${artwork.generationId}:${artwork.width}x${artwork.height}"
+        }
+
         private fun prepareWidgetBitmap(source: Bitmap): Bitmap? {
+            if (source.isRecycled) return null
+            var scaled: Bitmap? = null
             return try {
                 val width = source.width
                 val height = source.height
@@ -39,7 +52,7 @@ class MusicWidgetProvider : AppWidgetProvider() {
                 )
                 val targetW = (width * scale).toInt().coerceAtLeast(1)
                 val targetH = (height * scale).toInt().coerceAtLeast(1)
-                val scaled = if (targetW != width || targetH != height) {
+                scaled = if (targetW != width || targetH != height) {
                     Bitmap.createScaledBitmap(source, targetW, targetH, true)
                 } else {
                     source
@@ -59,6 +72,10 @@ class MusicWidgetProvider : AppWidgetProvider() {
                 rounded
             } catch (_: Throwable) {
                 null
+            } finally {
+                if (scaled != null && scaled !== source && !scaled.isRecycled) {
+                    scaled.recycle()
+                }
             }
         }
 
@@ -139,9 +156,27 @@ class MusicWidgetProvider : AppWidgetProvider() {
             title: String,
             artist: String,
             isPlaying: Boolean,
-            artwork: Bitmap?
+            artwork: Bitmap?,
+            force: Boolean = false
         ) {
             try {
+                val artSig = artworkSignature(artwork)
+                synchronized(stateLock) {
+                    if (
+                        !force &&
+                        lastTitle == title &&
+                        lastArtist == artist &&
+                        lastIsPlaying == isPlaying &&
+                        lastArtworkSignature == artSig
+                    ) {
+                        return
+                    }
+                    lastTitle = title
+                    lastArtist = artist
+                    lastIsPlaying = isPlaying
+                    lastArtworkSignature = artSig
+                }
+
                 val appContext = context.applicationContext ?: context
                 appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                     .edit()
