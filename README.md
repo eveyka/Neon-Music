@@ -51,15 +51,31 @@
 
 ## 📥 Downloads & Installation
 
-Download the signed **v1.0.0** release directly from **[GitHub Releases](https://github.com/eveyka/Neon-Music/releases/tag/v1.0.0)** *(or always grab the [latest release](https://github.com/eveyka/Neon-Music/releases/latest))*:
+Download the signed **v1.0.0** release directly below or browse **[GitHub Releases](https://github.com/eveyka/Neon-Music/releases/tag/v1.0.0)** *(always [latest](https://github.com/eveyka/Neon-Music/releases/latest))*:
 
-| Platform | Asset | Size | Notes |
+### 📱 Mobile (Android & iOS)
+
+| Platform | Direct Download | Size | Notes |
 | :--- | :--- | :---: | :--- |
-| **Android (ARM64)** | [**`Download arm64-v8a APK`**](https://github.com/eveyka/Neon-Music/releases/tag/v1.0.0) | `~11.8 MB` | ⭐ **Recommended** for modern Android phones |
-| **Android (Universal)** | [**`Download Universal APK`**](https://github.com/eveyka/Neon-Music/releases/tag/v1.0.0) | `~11.8 MB` | Compatible with standard Android devices |
-| **Android (ARMv7 32-bit)** | [**`Download armeabi-v7a APK`**](https://github.com/eveyka/Neon-Music/releases/tag/v1.0.0) | `~10.4 MB` | For older 32-bit Android hardware |
-| **Android (x86_64)** | [**`Download x86_64 APK`**](https://github.com/eveyka/Neon-Music/releases/tag/v1.0.0) | `~11.4 MB` | Emulators, ChromeOS & x86_64 tablets |
-| **Windows / macOS / Linux / iOS** | [**`View All v1.0.0 Assets`**](https://github.com/eveyka/Neon-Music/releases/tag/v1.0.0) | — | Desktop installers (`.msi`, `.exe`, `.dmg`, `.deb`, `.rpm`, `.AppImage`) & iOS builds |
+| **Android (ARM64)** | [**`Neno-Music-v1.0.0-arm64-v8a.apk`**](https://github.com/eveyka/Neon-Music/releases/download/v1.0.0/Neno-Music-v1.0.0-arm64-v8a.apk) | `11.84 MB` | ⭐ **Recommended** for modern Android phones |
+| **Android (Universal)** | [**`Neno-Music-v1.0.0-universal.apk`**](https://github.com/eveyka/Neon-Music/releases/download/v1.0.0/Neno-Music-v1.0.0-universal.apk) | `37.11 MB` | All-in-one APK for every Android CPU |
+| **Android (ARMv7 32-bit)** | [**`Neno-Music-v1.0.0-armeabi-v7a.apk`**](https://github.com/eveyka/Neon-Music/releases/download/v1.0.0/Neno-Music-v1.0.0-armeabi-v7a.apk) | `10.45 MB` | Older 32-bit Android hardware |
+| **Android (x86_64)** | [**`Neno-Music-v1.0.0-x86_64.apk`**](https://github.com/eveyka/Neon-Music/releases/download/v1.0.0/Neno-Music-v1.0.0-x86_64.apk) | `11.44 MB` | Emulators, ChromeOS & x86_64 tablets |
+| **iOS (Unsigned IPA)** | [**`Neno-Music-v1.0.0-iOS.ipa`**](https://github.com/eveyka/Neon-Music/releases/download/v1.0.0/Neno-Music-v1.0.0-iOS.ipa) | `7.05 MB` | Sideload with AltStore / Sideloadly / TrollStore |
+| **iOS (Xcode Project)** | [**`Neno-Music-v1.0.0-iOS-Xcode.zip`**](https://github.com/eveyka/Neon-Music/releases/download/v1.0.0/Neno-Music-v1.0.0-iOS-Xcode.zip) | `85.57 MB` | Build & sign directly in Xcode |
+
+### 💻 Desktop (Windows, macOS & Linux)
+
+| Platform | Direct Download | Size | Notes |
+| :--- | :--- | :---: | :--- |
+| **Windows (Installer)** | [**`Neon.Music_1.0.0_x64-setup.exe`**](https://github.com/eveyka/Neon-Music/releases/download/v1.0.0/Neon.Music_1.0.0_x64-setup.exe) | `6.61 MB` | ⭐ **Recommended** NSIS setup installer |
+| **Windows (MSI)** | [**`Neon.Music_1.0.0_x64_en-US.msi`**](https://github.com/eveyka/Neon-Music/releases/download/v1.0.0/Neon.Music_1.0.0_x64_en-US.msi) | `8.79 MB` | Standard Windows MSI package |
+| **Windows (Portable)** | [**`neno.exe`**](https://github.com/eveyka/Neon-Music/releases/download/v1.0.0/neno.exe) | `23.16 MB` | Run directly without installing |
+| **macOS (Apple Silicon)** | [**`Neon.Music_1.0.0_aarch64.dmg`**](https://github.com/eveyka/Neon-Music/releases/download/v1.0.0/Neon.Music_1.0.0_aarch64.dmg) | `13.11 MB` | M1 / M2 / M3 / M4 Macs ([`.app.tar.gz`](https://github.com/eveyka/Neon-Music/releases/download/v1.0.0/Neon.Music_1.0.0_aarch64.app.tar.gz) · `11.14 MB`) |
+| **macOS (Intel)** | [**`Neon.Music_1.0.0_x64.dmg`**](https://github.com/eveyka/Neon-Music/releases/download/v1.0.0/Neon.Music_1.0.0_x64.dmg) | `13.60 MB` | Intel x64 Macs ([`.app.tar.gz`](https://github.com/eveyka/Neon-Music/releases/download/v1.0.0/Neon.Music_1.0.0_x64.app.tar.gz) · `11.63 MB`) |
+| **Linux (AppImage)** | [**`Neon.Music_1.0.0_amd64.AppImage`**](https://github.com/eveyka/Neon-Music/releases/download/v1.0.0/Neon.Music_1.0.0_amd64.AppImage) | `101.30 MB` | Portable universal Linux bundle |
+| **Linux (Debian/Ubuntu)** | [**`Neon.Music_1.0.0_amd64.deb`**](https://github.com/eveyka/Neon-Music/releases/download/v1.0.0/Neon.Music_1.0.0_amd64.deb) | `11.09 MB` | Ubuntu, Debian, Linux Mint, Pop!_OS |
+| **Linux (Fedora/RHEL)** | [**`Neon.Music-1.0.0-1.x86_64.rpm`**](https://github.com/eveyka/Neon-Music/releases/download/v1.0.0/Neon.Music-1.0.0-1.x86_64.rpm) | `11.08 MB` | Fedora, openSUSE, RHEL-based distros |
 
 > [!TIP]
 > **First-time Android install:** Enable **Install unknown apps** for your browser or file manager when prompted. All future `v1.x` APKs are signed with the same release key for seamless in-place updates — no uninstall required.
