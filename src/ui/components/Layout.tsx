@@ -66,23 +66,70 @@ export function Layout({
    *  does not persist scroll across a reload either, and it would go stale against content that
    *  changed since. */
   const scrollPositionsRef = useRef(new Map<string, number>());
+  const activeScrollKeyRef = useRef<string | undefined>(scrollKey);
+  const restoringScrollKeyRef = useRef<string | null>(null);
 
   /*
-   * Restores the incoming page's own position, and — in the same effect, via its cleanup —
-   * banks the outgoing page's position before its content is replaced.
-   *
-   * `useLayoutEffect`, not `useEffect`: it runs after the new `children` have committed to the
-   * DOM but before the browser paints, so the restored offset is what the user sees first
-   * rather than a visible snap from 0 up to it.
+   * Continuously bank the active page's real `scrollTop` while it is mounted and visible.
+   * Saving inside `useLayoutEffect` cleanup ran *after* React committed the incoming page,
+   * so switching from a tall view (like Home) to a shorter or hidden one clamped `scrollTop`
+   * before cleanup could read it and overwrote Home's saved position.
+   */
+  useEffect(() => {
+    const node = pageContentRef.current;
+    if (!node) return;
+
+    const handleScrollSave = () => {
+      const currentKey = activeScrollKeyRef.current;
+      if (!currentKey || restoringScrollKeyRef.current !== null) return;
+      scrollPositionsRef.current.set(currentKey, node.scrollTop);
+    };
+    const cancelPendingRestore = () => {
+      restoringScrollKeyRef.current = null;
+    };
+
+    node.addEventListener("scroll", handleScrollSave, { passive: true });
+    node.addEventListener("wheel", cancelPendingRestore, { passive: true });
+    node.addEventListener("touchstart", cancelPendingRestore, { passive: true });
+    node.addEventListener("pointerdown", cancelPendingRestore, { passive: true });
+    return () => {
+      node.removeEventListener("scroll", handleScrollSave);
+      node.removeEventListener("wheel", cancelPendingRestore);
+      node.removeEventListener("touchstart", cancelPendingRestore);
+      node.removeEventListener("pointerdown", cancelPendingRestore);
+    };
+  }, []);
+
+  /*
+   * Restores the incoming page's own position as soon as it is mounted and visible.
+   * If layout height settles a frame later (e.g. un-hiding a kept-alive view or lazy
+   * content-visibility boxes), a single rAF pass re-applies the target offset unless
+   * the user has already started scrolling.
    */
   useLayoutEffect(() => {
     const node = pageContentRef.current;
     if (!node || !scrollKey) return;
 
-    node.scrollTop = scrollPositionsRef.current.get(scrollKey) ?? 0;
+    activeScrollKeyRef.current = scrollKey;
+    const targetTop = scrollPositionsRef.current.get(scrollKey) ?? 0;
+    restoringScrollKeyRef.current = scrollKey;
+    node.scrollTop = targetTop;
+
+    const frame = window.requestAnimationFrame(() => {
+      if (activeScrollKeyRef.current !== scrollKey || restoringScrollKeyRef.current !== scrollKey) {
+        return;
+      }
+      if (targetTop > 0 && Math.abs(node.scrollTop - targetTop) > 1) {
+        node.scrollTop = targetTop;
+      }
+      restoringScrollKeyRef.current = null;
+    });
 
     return () => {
-      scrollPositionsRef.current.set(scrollKey, node.scrollTop);
+      window.cancelAnimationFrame(frame);
+      if (restoringScrollKeyRef.current === scrollKey) {
+        restoringScrollKeyRef.current = null;
+      }
     };
   }, [scrollKey]);
   const rightPanelRef = useRef<HTMLDivElement>(null);

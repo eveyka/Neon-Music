@@ -888,6 +888,29 @@ interface SettingsPageProps {
   onDeleteAllAppData: () => Promise<void>;
 }
 
+let cachedInstalledVersion: string | null = null;
+let cachedInstalledVersionPromise: Promise<string> | null = null;
+let cachedCacheStats: CacheStats | null = null;
+let cachedAutostartEnabled: boolean | null = null;
+
+function loadInstalledVersionOnce(): Promise<string> {
+  if (cachedInstalledVersion !== null) {
+    return Promise.resolve(cachedInstalledVersion);
+  }
+  if (!cachedInstalledVersionPromise) {
+    cachedInstalledVersionPromise = getInstalledVersion()
+      .then((version) => {
+        cachedInstalledVersion = version;
+        return version;
+      })
+      .catch(() => {
+        cachedInstalledVersionPromise = null;
+        return "Unknown";
+      });
+  }
+  return cachedInstalledVersionPromise;
+}
+
 export function SettingsPage({
   libraryController,
   libraryState,
@@ -896,19 +919,23 @@ export function SettingsPage({
   onDeleteAllAppData,
 }: SettingsPageProps) {
   const isMobile = useIsMobile();
-  const [cacheStats, setCacheStats] = useState<CacheStats | null>(null);
-  const [cacheSizeGb, setCacheSizeGb] = useState(DEFAULT_CACHE_SIZE_GB.toString());
+  const [cacheStats, setCacheStats] = useState<CacheStats | null>(() => cachedCacheStats);
+  const [cacheSizeGb, setCacheSizeGb] = useState(() =>
+    cachedCacheStats
+      ? (cachedCacheStats.maxBytes / 1024 ** 3).toString()
+      : DEFAULT_CACHE_SIZE_GB.toString(),
+  );
   const [cacheBusy, setCacheBusy] = useState(false);
   const [cacheError, setCacheError] = useState<string | null>(null);
-  const [installedVersion, setInstalledVersion] = useState<string | null>(null);
+  const [installedVersion, setInstalledVersion] = useState<string | null>(() => cachedInstalledVersion);
   const [updateResult, setUpdateResult] = useState<UpdateInfo | null>(null);
   const [updateStatus, setUpdateStatus] = useState<
     "idle" | "checking" | "installing" | "current" | "error"
   >("idle");
   const [updateProgress, setUpdateProgress] = useState<UpdateInstallProgress | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
-  const [autostartEnabled, setAutostartEnabledState] = useState(false);
-  const [autostartLoading, setAutostartLoading] = useState(true);
+  const [autostartEnabled, setAutostartEnabledState] = useState(() => cachedAutostartEnabled ?? false);
+  const [autostartLoading, setAutostartLoading] = useState(() => cachedAutostartEnabled === null);
   const [autostartError, setAutostartError] = useState<string | null>(null);
   const [logOpening, setLogOpening] = useState(false);
   const [logError, setLogError] = useState<string | null>(null);
@@ -995,29 +1022,34 @@ export function SettingsPage({
 
   useEffect(() => {
     let active = true;
-    void getCacheStats()
-      .then((stats) => {
-        if (!active) return;
-        setCacheStats(stats);
-        setCacheSizeGb((stats.maxBytes / 1024 ** 3).toString());
-      })
-      .catch(() => {
-        if (active) setCacheError("Unable to load cache settings.");
-      });
+    let timerId: number | undefined;
+    const rafId = window.requestAnimationFrame(() => {
+      timerId = window.setTimeout(() => {
+        void getCacheStats()
+          .then((stats) => {
+            if (!active) return;
+            cachedCacheStats = stats;
+            setCacheStats(stats);
+            setCacheSizeGb((stats.maxBytes / 1024 ** 3).toString());
+          })
+          .catch(() => {
+            if (active) setCacheError("Unable to load cache settings.");
+          });
+      }, 0);
+    });
     return () => {
       active = false;
+      window.cancelAnimationFrame(rafId);
+      if (timerId !== undefined) window.clearTimeout(timerId);
     };
   }, []);
 
   useEffect(() => {
+    if (cachedInstalledVersion !== null) return;
     let active = true;
-    void getInstalledVersion()
-      .then((version) => {
-        if (active) setInstalledVersion(version);
-      })
-      .catch(() => {
-        if (active) setInstalledVersion("Unknown");
-      });
+    void loadInstalledVersionOnce().then((version) => {
+      if (active) setInstalledVersion(version);
+    });
     return () => {
       active = false;
     };
@@ -1065,18 +1097,27 @@ export function SettingsPage({
 
   useEffect(() => {
     let active = true;
-    void getAutostartEnabled()
-      .then((enabled) => {
-        if (active) setAutostartEnabledState(enabled);
-      })
-      .catch(() => {
-        if (active) setAutostartError("Unable to load the startup setting.");
-      })
-      .finally(() => {
-        if (active) setAutostartLoading(false);
-      });
+    let timerId: number | undefined;
+    const rafId = window.requestAnimationFrame(() => {
+      timerId = window.setTimeout(() => {
+        void getAutostartEnabled()
+          .then((enabled) => {
+            if (!active) return;
+            cachedAutostartEnabled = enabled;
+            setAutostartEnabledState(enabled);
+          })
+          .catch(() => {
+            if (active) setAutostartError("Unable to load the startup setting.");
+          })
+          .finally(() => {
+            if (active) setAutostartLoading(false);
+          });
+      }, 0);
+    });
     return () => {
       active = false;
+      window.cancelAnimationFrame(rafId);
+      if (timerId !== undefined) window.clearTimeout(timerId);
     };
   }, []);
 
@@ -1085,6 +1126,7 @@ export function SettingsPage({
     setAutostartError(null);
     try {
       await setAutostartEnabled(enabled);
+      cachedAutostartEnabled = enabled;
       setAutostartEnabledState(enabled);
     } catch {
       setAutostartError("Unable to update the startup setting.");
@@ -1124,7 +1166,9 @@ export function SettingsPage({
     setCacheBusy(true);
     setCacheError(null);
     try {
-      setCacheStats(await setCacheMaxBytes(Math.round(sizeGb * 1024 ** 3)));
+      const nextStats = await setCacheMaxBytes(Math.round(sizeGb * 1024 ** 3));
+      cachedCacheStats = nextStats;
+      setCacheStats(nextStats);
     } catch {
       setCacheError("Unable to save the cache size.");
     } finally {
@@ -1136,7 +1180,9 @@ export function SettingsPage({
     setCacheBusy(true);
     setCacheError(null);
     try {
-      setCacheStats(await clearCache());
+      const nextStats = await clearCache();
+      cachedCacheStats = nextStats;
+      setCacheStats(nextStats);
     } catch {
       setCacheError("Unable to clear cached content.");
     } finally {

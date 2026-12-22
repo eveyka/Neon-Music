@@ -806,6 +806,14 @@ export default function App() {
     activeTab?.playlist?.id,
     activeTab?.searchQuery,
   ].filter(Boolean).join(":");
+  const isHomeActive = activeTab?.view === "home" && !playerUIState.isLyricsOpen;
+  const isLyricsViewVisible = playerUIState.isLyricsOpen && activeTab?.view !== "settings";
+  const scrollKey = isLyricsViewVisible ? `${activeViewKey}:lyrics` : activeViewKey;
+  const homeTabIdRef = useRef<string>(activeTabId);
+  if (activeTab?.view === "home") {
+    homeTabIdRef.current = activeTabId;
+  }
+  const homeTabId = activeTab?.view === "home" ? activeTabId : homeTabIdRef.current;
 
   const lastHomeClickTimeRef = useRef<number>(0);
   const handleNavigateHome = useCallback(() => {
@@ -2488,7 +2496,7 @@ export default function App() {
           }
           rightPanelWidth={isQueuePanelCollapsed ? COLLAPSED_QUEUE_WIDTH : queuePanelWidth}
           onRightPanelWidthChange={isQueuePanelCollapsed ? undefined : setQueuePanelWidth}
-          scrollKey={activeViewKey}
+          scrollKey={scrollKey}
           /*
             Bound straight to `isQueuePanelOpen`, not a delayed mirror of it: `AnimatePresence`
             in Layout already keeps the last-rendered panel mounted for the whole exit
@@ -2513,21 +2521,50 @@ export default function App() {
             one album's malformed response must not stay broken for the next one. The player
             bar and sidebar sit outside, so a dead page still leaves playback controllable.
           */}
+          {/*
+            Keep HomePage mounted across screen switches so returning Home never remounts
+            its shelves, carousels, or image trees. Its own stable ErrorBoundary isolates
+            failures without keying on other routes.
+          */}
+          <div
+            className={isHomeActive ? "h-full min-h-0 flex-1" : "hidden"}
+            aria-hidden={!isHomeActive}
+          >
+            <ErrorBoundary label="Home">
+              <Suspense fallback={<div className="min-h-0 flex-1" />}>
+                <HomePage
+                  tabId={homeTabId}
+                  playerController={playerController}
+                  libraryController={libraryController}
+                  libraryState={libraryState}
+                  searchController={searchController}
+                  onSignIn={handleSignIn}
+                  destinations={homeDestinations}
+                  onOpenSearch={openSearch}
+                  onOpenSettings={handleOpenSettings}
+                  onOpenSpeedDial={handleNavigateSpeedDial}
+                  onOpenAlbum={handleNavigateAlbum}
+                  onOpenArtist={handleNavigateArtist}
+                  onOpenPlaylist={handleNavigatePlaylist}
+                />
+              </Suspense>
+            </ErrorBoundary>
+          </div>
+          {!isHomeActive && (
           <ErrorBoundary
             key={`boundary:${activeViewKey}`}
             label="This page"
             onDismiss={canNavigateBack ? handleNavigateBack : undefined}
           >
           <Suspense fallback={<div className="min-h-0 flex-1" />}>
-          <AnimatePresence initial={false} mode="wait">
-          {playerUIState.isLyricsOpen && activeTab?.view !== "settings" ? (
+          <AnimatePresence initial={false}>
+          {isLyricsViewVisible ? (
             <motion.div
               key="lyrics-panel"
               className="h-full min-h-0 flex-1 flex flex-col"
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.15, ease: "easeOut" }}
+              transition={{ duration: 0.09, ease: "easeOut" }}
             >
               <LyricsView onClose={handleCloseLyricsPanel} />
             </motion.div>
@@ -2537,26 +2574,8 @@ export default function App() {
             className="h-full min-h-0 flex-1"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.14, ease: "easeOut" }}
+            transition={{ duration: 0.09, ease: "easeOut" }}
           >
-            {activeTab?.view === "home" && (
-              <HomePage
-                tabId={activeTabId}
-                playerController={playerController}
-                libraryController={libraryController}
-                libraryState={libraryState}
-                searchController={searchController}
-                onSignIn={handleSignIn}
-                destinations={homeDestinations}
-                onOpenSearch={openSearch}
-                onOpenSettings={handleOpenSettings}
-                onOpenSpeedDial={handleNavigateSpeedDial}
-                onOpenAlbum={handleNavigateAlbum}
-                onOpenArtist={handleNavigateArtist}
-                onOpenPlaylist={handleNavigatePlaylist}
-              />
-            )}
             {activeTab?.view === "speed-dial" && (
               <SpeedDialPage
                 playerController={playerController}
@@ -2666,6 +2685,7 @@ export default function App() {
           </AnimatePresence>
           </Suspense>
           </ErrorBoundary>
+          )}
         </Layout>
       </div>
       

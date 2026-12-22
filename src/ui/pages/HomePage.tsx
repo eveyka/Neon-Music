@@ -133,9 +133,19 @@ function writePersistedSuggestions(tracks: Track[]): void {
  * Prevents recommendations and home shelves from re-randomizing when switching tabs or pages
  * within the same session, while still refreshing taste-matched picks on a new app launch.
  */
+const HOME_CACHE_TTL_MS = 15 * 60 * 1000;
+
+function isFreshWithinTtl(timestamp: number): boolean {
+  return timestamp > 0 && Date.now() - timestamp < HOME_CACHE_TTL_MS;
+}
+
 let persistentHomeFeed: BrowsePage | null = null;
+let syncedConfirmedAccount: string | null = null;
+let syncedConfirmedAccountAt = 0;
 const initialPersistedSuggestions = readPersistedSuggestions();
 let persistentSuggestions: Track[] | null = initialPersistedSuggestions?.tracks ?? null;
+let syncedPersonalizedSuggestionsKey: string | null = null;
+let syncedPersonalizedSuggestionsAt = 0;
 let hasRefreshedSuggestionsInSession = false;
 
 /**
@@ -287,8 +297,6 @@ export const HomePage = memo(function HomePage({
   const loadIdRef = useRef(0);
   const moodRequestIdRef = useRef(0);
   const prevAccountNameRef = useRef<string | undefined>(libraryState.library?.account?.name);
-  const syncedConfirmedAccountRef = useRef<string | null>(null);
-  const syncedPersonalizedSuggestionsRef = useRef<string | null>(null);
 
   useEffect(() => {
     const nextAccountName = libraryState.library?.account?.name;
@@ -299,10 +307,12 @@ export const HomePage = memo(function HomePage({
       persistentHomeFeed = null;
       persistentSuggestions = null;
       hasRefreshedSuggestionsInSession = false;
+      syncedConfirmedAccount = null;
+      syncedConfirmedAccountAt = 0;
+      syncedPersonalizedSuggestionsKey = null;
+      syncedPersonalizedSuggestionsAt = 0;
       suggestionCache.clear();
       suggestionLoads.clear();
-      syncedConfirmedAccountRef.current = null;
-      syncedPersonalizedSuggestionsRef.current = null;
       try {
         if (typeof localStorage !== "undefined") {
           localStorage.removeItem(MADE_FOR_YOU_STORAGE_KEY);
@@ -546,10 +556,15 @@ export const HomePage = memo(function HomePage({
     if (!showYtmHomeFeed) return;
     if (libraryState.status !== "ready" && libraryState.status !== "signed-out") return;
     const accountKey = libraryState.library?.account?.name ?? (libraryState.status === "signed-out" ? "signed-out" : "authenticated");
+    const isHomeFeedCacheFresh =
+      Boolean(persistentHomeFeed)
+      && syncedConfirmedAccount === accountKey
+      && isFreshWithinTtl(syncedConfirmedAccountAt);
     const needsConfirmedSync =
-      Boolean(libraryState.sessionConfirmedAt) && syncedConfirmedAccountRef.current !== accountKey;
+      Boolean(libraryState.sessionConfirmedAt)
+      && (syncedConfirmedAccount !== accountKey || !isFreshWithinTtl(syncedConfirmedAccountAt));
 
-    if (persistentHomeFeed && !needsConfirmedSync) {
+    if (persistentHomeFeed && (isHomeFeedCacheFresh || !needsConfirmedSync)) {
       setYtmHomeFeed(persistentHomeFeed);
       return;
     }
@@ -566,11 +581,14 @@ export const HomePage = memo(function HomePage({
     const onFreshHomeUpdate = (freshPage: BrowsePage) => {
       if (cancelled || selectedMood) return;
       persistentHomeFeed = freshPage;
+      syncedConfirmedAccount = accountKey;
+      syncedConfirmedAccountAt = Date.now();
       setYtmHomeFeed(freshPage);
     };
 
     if (needsConfirmedSync) {
-      syncedConfirmedAccountRef.current = accountKey;
+      syncedConfirmedAccount = accountKey;
+      syncedConfirmedAccountAt = Date.now();
     }
 
     Promise.race([
@@ -580,6 +598,8 @@ export const HomePage = memo(function HomePage({
       .then((page) => {
         if (!cancelled && !selectedMood) {
           persistentHomeFeed = page;
+          syncedConfirmedAccount = accountKey;
+          syncedConfirmedAccountAt = Date.now();
           setYtmHomeFeed(page);
         }
       })
@@ -618,9 +638,12 @@ export const HomePage = memo(function HomePage({
       ...(quickPicksShelf?.tracks ?? EMPTY_TRACKS),
     ]);
     const accountKey = `${libraryState.library?.account?.name ?? libraryState.status}:${recentTrackKey}:${homeFeedTracks.length > 0 ? homeFeedTracks[0].id : "no-feed"}`;
+    const isSuggestionsSyncFresh =
+      syncedPersonalizedSuggestionsKey === accountKey
+      && isFreshWithinTtl(syncedPersonalizedSuggestionsAt);
     const shouldRefreshInBackground =
-      !hasRefreshedSuggestionsInSession ||
-      (libraryState.status === "ready" && syncedPersonalizedSuggestionsRef.current !== accountKey);
+      !hasRefreshedSuggestionsInSession
+      || (libraryState.status === "ready" && !isSuggestionsSyncFresh);
 
     // Wait briefly if library & auth cookie are still restoring (~10-50ms) and nothing is cached yet
     if (isWaitingForLibrary && !hasInitialCache) {
@@ -638,7 +661,8 @@ export const HomePage = memo(function HomePage({
     }
 
     if (libraryState.status === "ready") {
-      syncedPersonalizedSuggestionsRef.current = accountKey;
+      syncedPersonalizedSuggestionsKey = accountKey;
+      syncedPersonalizedSuggestionsAt = Date.now();
     }
 
     const loadId = ++loadIdRef.current;
@@ -722,6 +746,8 @@ export const HomePage = memo(function HomePage({
         .then((loadedSuggestions) => {
           if (loadedSuggestions.length > 0) {
             hasRefreshedSuggestionsInSession = true;
+            syncedPersonalizedSuggestionsKey = accountKey;
+            syncedPersonalizedSuggestionsAt = Date.now();
             writeSuggestionCache(suggestionCacheKey, loadedSuggestions);
             persistentSuggestions = loadedSuggestions;
             if (!cancelled && loadId === loadIdRef.current) {
@@ -774,6 +800,11 @@ export const HomePage = memo(function HomePage({
     // Invalidate local in-memory persistent cache so fresh data takes over immediately
     persistentSuggestions = null;
     persistentHomeFeed = null;
+    hasRefreshedSuggestionsInSession = false;
+    syncedConfirmedAccount = null;
+    syncedConfirmedAccountAt = 0;
+    syncedPersonalizedSuggestionsKey = null;
+    syncedPersonalizedSuggestionsAt = 0;
     suggestionCache.clear();
     suggestionLoads.clear();
     moodRequestIdRef.current += 1;
@@ -789,7 +820,10 @@ export const HomePage = memo(function HomePage({
       try {
         // Pass forceRefresh = true to bypass cache and fetch fresh from YouTube Music
         const page = await libraryController.getBrowsePage("home", true);
+        const accountKey = libraryState.library?.account?.name ?? (libraryState.status === "signed-out" ? "signed-out" : "authenticated");
         persistentHomeFeed = page;
+        syncedConfirmedAccount = accountKey;
+        syncedConfirmedAccountAt = Date.now();
         setYtmHomeFeed(page);
       } catch (err) {
         logInternalError("HomePage.handleRefresh ytmHomeFeed failed", err);
@@ -843,7 +877,10 @@ export const HomePage = memo(function HomePage({
         });
 
         if (fresh.length > 0) {
+          const accountKey = `${libraryState.library?.account?.name ?? libraryState.status}:${recentTrackKey}:${homeTracks.length > 0 ? homeTracks[0].id : "no-feed"}`;
           hasRefreshedSuggestionsInSession = true;
+          syncedPersonalizedSuggestionsKey = accountKey;
+          syncedPersonalizedSuggestionsAt = Date.now();
           persistentSuggestions = fresh;
           writeSuggestionCache(suggestionCacheKey, fresh);
           setSuggestions(fresh);
@@ -867,10 +904,12 @@ export const HomePage = memo(function HomePage({
     dailyDiscoverTracks,
     isRefreshing,
     libraryController,
+    libraryState.library?.account?.name,
     libraryState.status,
     likedSongs,
     quickPicksShelf,
     recentPlays,
+    recentTrackKey,
     recentlyPlayed,
     searchController,
     showYtmHomeFeed,
@@ -1386,6 +1425,7 @@ export const HomePage = memo(function HomePage({
                       size={44}
                       artworkUrl={track.artworkUrl}
                       iconSize={20}
+                      loading="lazy"
                     />
                     <div className="pointer-events-none absolute inset-0 grid place-items-center bg-black/40 opacity-0 group-hover/recent:opacity-100 transition-opacity">
                       <PlayActiveIcon size={16} className="text-white" />
