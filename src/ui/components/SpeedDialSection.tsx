@@ -259,8 +259,8 @@ export const SpeedDialSection = memo(function SpeedDialSection({
               className={cn(
                 "transition-all duration-300 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 currentPage === idx
-                  ? "w-4.5 sm:w-5 h-1.5 bg-white shadow-xs"
-                  : "size-1.5 bg-white/30 hover:bg-white/60",
+                  ? "w-4.5 sm:w-5 h-1.5 bg-foreground shadow-xs"
+                  : "size-1.5 bg-foreground/25 hover:bg-foreground/50",
               )}
             />
           ))}

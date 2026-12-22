@@ -2527,7 +2527,7 @@ export default function App() {
             failures without keying on other routes.
           */}
           <div
-            className={isHomeActive ? "h-full min-h-0 flex-1" : "hidden"}
+            className={isHomeActive ? "min-h-full min-w-0" : "hidden"}
             aria-hidden={!isHomeActive}
           >
             <ErrorBoundary label="Home">
@@ -2571,7 +2571,7 @@ export default function App() {
           ) : (
           <motion.div
             key={activeViewKey}
-            className="h-full min-h-0 flex-1"
+            className="min-h-full min-w-0"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             transition={{ duration: 0.09, ease: "easeOut" }}

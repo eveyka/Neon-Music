@@ -484,6 +484,7 @@ const SleepTimerSheet = memo(function SleepTimerSheet({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
+            transition={{ duration: 0.14, ease: "easeOut" }}
             onClick={onClose}
             className="absolute inset-0 bg-black/60"
           />
@@ -492,8 +493,8 @@ const SleepTimerSheet = memo(function SleepTimerSheet({
             initial={{ y: "100%" }}
             animate={{ y: 0 }}
             exit={{ y: "100%" }}
-            transition={{ type: "spring", damping: 28, stiffness: 320 }}
-            className="relative z-10 flex flex-col rounded-t-3xl bg-[#1c1c1e] border-t border-white/10 px-5 pt-4 pb-[max(env(safe-area-inset-bottom,0px),16px)] shadow-2xl"
+            transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+            className="relative z-10 flex flex-col rounded-t-3xl bg-[#1c1c1e] border-t border-white/10 px-5 pt-4 pb-[max(env(safe-area-inset-bottom,0px),16px)] shadow-2xl transform-gpu will-change-transform [contain:layout_style_paint]"
           >
             <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-white/30" />
 
@@ -562,6 +563,23 @@ interface AudioSettingsSheetProps {
   onQualityChanged: (quality: AudioQuality) => void;
 }
 
+const AudioEffectsBadgeDot = memo(function AudioEffectsBadgeDot() {
+  const eqEnabled = useEqualizerEnabled();
+  const eqSettings = useEqualizer();
+  const audioEffects = useAudioEffects();
+  const isActive =
+    (isEqualizerAvailable() && eqEnabled && !isEqualizerFlat(eqSettings)) ||
+    audioEffects.speed !== 1.0 ||
+    (isEqualizerAvailable() && audioEffects.reverbEnabled && audioEffects.reverbMix > 0.001);
+  if (!isActive) return null;
+  return (
+    <span
+      aria-hidden="true"
+      className="size-1.5 rounded-full bg-primary"
+    />
+  );
+});
+
 const AudioSettingsSheet = memo(function AudioSettingsSheet({
   isOpen,
   onClose,
@@ -574,6 +592,69 @@ const AudioSettingsSheet = memo(function AudioSettingsSheet({
   const effects = useAudioEffects();
   const eqAvailable = isEqualizerAvailable();
   const activePreset = activeEqualizerPreset(eqSettings);
+
+  // Local slider preview state + throttled commit (~50ms) so continuous drags stay 60fps
+  // without flooding localStorage or Rust IPC on every pixel move.
+  const [draftSpeed, setDraftSpeed] = useState(effects.speed);
+  const [draftReverbMix, setDraftReverbMix] = useState(effects.reverbEnabled ? effects.reverbMix : 0);
+  const [draftRoomSize, setDraftRoomSize] = useState(effects.roomSize);
+  const isDraggingSliderRef = useRef(false);
+  const pendingPatchRef = useRef<Partial<typeof effects> | null>(null);
+  const throttleTimerRef = useRef<number | null>(null);
+  const lastCommitAtRef = useRef(0);
+
+  useEffect(() => {
+    if (isDraggingSliderRef.current) return;
+    setDraftSpeed(effects.speed);
+    setDraftReverbMix(effects.reverbEnabled ? effects.reverbMix : 0);
+    setDraftRoomSize(effects.roomSize);
+  }, [effects.speed, effects.reverbEnabled, effects.reverbMix, effects.roomSize]);
+
+  useEffect(() => {
+    return () => {
+      if (throttleTimerRef.current !== null) {
+        window.clearTimeout(throttleTimerRef.current);
+        throttleTimerRef.current = null;
+      }
+      if (pendingPatchRef.current) {
+        setAudioEffects(pendingPatchRef.current);
+        pendingPatchRef.current = null;
+      }
+    };
+  }, []);
+
+  const flushEffectsPatch = useCallback(() => {
+    if (throttleTimerRef.current !== null) {
+      window.clearTimeout(throttleTimerRef.current);
+      throttleTimerRef.current = null;
+    }
+    if (pendingPatchRef.current) {
+      const patch = pendingPatchRef.current;
+      pendingPatchRef.current = null;
+      lastCommitAtRef.current = performance.now();
+      setAudioEffects(patch);
+    }
+  }, []);
+
+  const scheduleEffectsPatch = useCallback((patch: Partial<typeof effects>) => {
+    pendingPatchRef.current = { ...(pendingPatchRef.current ?? {}), ...patch };
+    const elapsed = performance.now() - lastCommitAtRef.current;
+    if (elapsed >= 50) {
+      flushEffectsPatch();
+      return;
+    }
+    if (throttleTimerRef.current === null) {
+      throttleTimerRef.current = window.setTimeout(() => {
+        throttleTimerRef.current = null;
+        flushEffectsPatch();
+      }, 50 - elapsed);
+    }
+  }, [flushEffectsPatch]);
+
+  const handleSliderEnd = useCallback(() => {
+    isDraggingSliderRef.current = false;
+    flushEffectsPatch();
+  }, [flushEffectsPatch]);
 
   const stopTouch = (e: React.TouchEvent) => {
     e.stopPropagation();
@@ -598,8 +679,17 @@ const AudioSettingsSheet = memo(function AudioSettingsSheet({
     setEqualizer(presetSettings);
   };
 
+  const cancelPendingEffectsPatch = useCallback(() => {
+    if (throttleTimerRef.current !== null) {
+      window.clearTimeout(throttleTimerRef.current);
+      throttleTimerRef.current = null;
+    }
+    pendingPatchRef.current = null;
+  }, []);
+
   const handleSelectEffectPreset = (presetId: Exclude<typeof effects.preset, "custom">) => {
     triggerLightHaptic();
+    cancelPendingEffectsPatch();
     applyAudioEffectPreset(presetId);
   };
 
@@ -622,6 +712,7 @@ const AudioSettingsSheet = memo(function AudioSettingsSheet({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
+            transition={{ duration: 0.14, ease: "easeOut" }}
             onClick={onClose}
             className="absolute inset-0 bg-black/60"
           />
@@ -630,12 +721,12 @@ const AudioSettingsSheet = memo(function AudioSettingsSheet({
             initial={{ y: "100%" }}
             animate={{ y: 0 }}
             exit={{ y: "100%" }}
-            transition={{ type: "spring", damping: 28, stiffness: 320 }}
+            transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
             onTouchStart={stopTouch}
             onTouchMove={stopTouch}
             onTouchEnd={stopTouch}
             onTouchCancel={stopTouch}
-            className="relative z-10 flex flex-col rounded-t-3xl bg-[#1c1c1e] border-t border-white/10 px-5 pt-4 pb-[max(env(safe-area-inset-bottom,0px),16px)] shadow-2xl max-h-[84vh] overflow-y-auto overscroll-contain"
+            className="relative z-10 flex flex-col rounded-t-3xl bg-[#1c1c1e] border-t border-white/10 px-5 pt-4 pb-[max(env(safe-area-inset-bottom,0px),16px)] shadow-2xl max-h-[84vh] overflow-y-auto overscroll-contain transform-gpu will-change-transform [contain:layout_style_paint]"
           >
             <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-white/30" />
 
@@ -789,6 +880,7 @@ const AudioSettingsSheet = memo(function AudioSettingsSheet({
                         type="button"
                         onClick={() => {
                           triggerLightHaptic();
+                          cancelPendingEffectsPatch();
                           resetAudioEffects();
                         }}
                         className="text-[11px] font-semibold text-primary hover:underline"
@@ -827,13 +919,15 @@ const AudioSettingsSheet = memo(function AudioSettingsSheet({
                     </span>
                     <div className="flex items-center gap-2">
                       <span className="text-xs font-bold tabular-nums text-white">
-                        {effects.speed.toFixed(2)}x
+                        {draftSpeed.toFixed(2)}x
                       </span>
-                      {effects.speed !== 1.0 && (
+                      {draftSpeed !== 1.0 && (
                         <button
                           type="button"
                           onClick={() => {
                             triggerLightHaptic();
+                            cancelPendingEffectsPatch();
+                            setDraftSpeed(1.0);
                             setAudioEffects({ speed: 1.0 });
                           }}
                           className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-semibold text-white/85 active:scale-95"
@@ -848,8 +942,18 @@ const AudioSettingsSheet = memo(function AudioSettingsSheet({
                     min="0.5"
                     max="2.0"
                     step="0.05"
-                    value={effects.speed}
-                    onChange={(e) => setAudioEffects({ speed: parseFloat(e.target.value) })}
+                    value={draftSpeed}
+                    onPointerDown={() => { isDraggingSliderRef.current = true; }}
+                    onTouchStart={() => { isDraggingSliderRef.current = true; }}
+                    onChange={(e) => {
+                      const nextSpeed = parseFloat(e.target.value);
+                      setDraftSpeed(nextSpeed);
+                      scheduleEffectsPatch({ speed: nextSpeed });
+                    }}
+                    onPointerUp={handleSliderEnd}
+                    onTouchEnd={handleSliderEnd}
+                    onTouchCancel={handleSliderEnd}
+                    onBlur={handleSliderEnd}
                     className="w-full accent-primary cursor-pointer"
                     aria-label="Playback speed"
                   />
@@ -867,7 +971,7 @@ const AudioSettingsSheet = memo(function AudioSettingsSheet({
                       Reverb Mix
                     </span>
                     <span className="text-xs font-bold tabular-nums text-white">
-                      {effects.reverbEnabled ? `${Math.round(effects.reverbMix * 100)}%` : "Off"}
+                      {draftReverbMix > 0.005 ? `${Math.round(draftReverbMix * 100)}%` : "Off"}
                     </span>
                   </div>
                   <input
@@ -875,11 +979,18 @@ const AudioSettingsSheet = memo(function AudioSettingsSheet({
                     min="0"
                     max="0.6"
                     step="0.01"
-                    value={effects.reverbEnabled ? effects.reverbMix : 0}
+                    value={draftReverbMix}
+                    onPointerDown={() => { isDraggingSliderRef.current = true; }}
+                    onTouchStart={() => { isDraggingSliderRef.current = true; }}
                     onChange={(e) => {
                       const mix = parseFloat(e.target.value);
-                      setAudioEffects({ reverbEnabled: mix > 0.005, reverbMix: mix });
+                      setDraftReverbMix(mix);
+                      scheduleEffectsPatch({ reverbEnabled: mix > 0.005, reverbMix: mix });
                     }}
+                    onPointerUp={handleSliderEnd}
+                    onTouchEnd={handleSliderEnd}
+                    onTouchCancel={handleSliderEnd}
+                    onBlur={handleSliderEnd}
                     disabled={!eqAvailable}
                     className="w-full accent-primary cursor-pointer disabled:opacity-40"
                     aria-label="Reverb mix"
@@ -890,7 +1001,7 @@ const AudioSettingsSheet = memo(function AudioSettingsSheet({
                       Room Size
                     </span>
                     <span className="text-xs font-bold tabular-nums text-white">
-                      {Math.round(effects.roomSize * 100)}%
+                      {Math.round(draftRoomSize * 100)}%
                     </span>
                   </div>
                   <input
@@ -898,8 +1009,18 @@ const AudioSettingsSheet = memo(function AudioSettingsSheet({
                     min="0.2"
                     max="0.9"
                     step="0.01"
-                    value={effects.roomSize}
-                    onChange={(e) => setAudioEffects({ roomSize: parseFloat(e.target.value) })}
+                    value={draftRoomSize}
+                    onPointerDown={() => { isDraggingSliderRef.current = true; }}
+                    onTouchStart={() => { isDraggingSliderRef.current = true; }}
+                    onChange={(e) => {
+                      const roomSize = parseFloat(e.target.value);
+                      setDraftRoomSize(roomSize);
+                      scheduleEffectsPatch({ roomSize });
+                    }}
+                    onPointerUp={handleSliderEnd}
+                    onTouchEnd={handleSliderEnd}
+                    onTouchCancel={handleSliderEnd}
+                    onBlur={handleSliderEnd}
                     disabled={!eqAvailable}
                     className="w-full accent-primary cursor-pointer disabled:opacity-40"
                     aria-label="Reverb room size"
@@ -1172,9 +1293,6 @@ function MobileNowPlayingModalBody({
   const reduceMotion = useReduceMotion();
   const paperPcMode = usePaperPcMode();
   const streamingQuality = useStreamingQuality();
-  const eqEnabled = useEqualizerEnabled();
-  const eqSettings = useEqualizer();
-  const audioEffects = useAudioEffects();
   const [isDocumentHidden, setIsDocumentHidden] = useState(() =>
     typeof document !== "undefined" ? document.hidden : false,
   );
@@ -1192,10 +1310,6 @@ function MobileNowPlayingModalBody({
     };
   }, []);
 
-  const isEqActive =
-    (isEqualizerAvailable() && eqEnabled && !isEqualizerFlat(eqSettings)) ||
-    audioEffects.speed !== 1.0 ||
-    (isEqualizerAvailable() && audioEffects.reverbEnabled && audioEffects.reverbMix > 0.001);
   const isPlaying = state.status === "playing";
   const isLoading = state.status === "loading";
   const isShuffle = state.shuffleEnabled;
@@ -1571,6 +1685,8 @@ function MobileNowPlayingModalBody({
   const [isSleepTimerSheetOpen, setIsSleepTimerSheetOpen] = useState(false);
   const [isAudioSheetOpen, setIsAudioSheetOpen] = useState(false);
 
+  const handleCloseAudioSheet = useCallback(() => setIsAudioSheetOpen(false), []);
+  const handleCloseSleepTimerSheet = useCallback(() => setIsSleepTimerSheetOpen(false), []);
   const handleQualityChanged = useCallback((quality: AudioQuality) => {
     const label =
       quality === "high" ? "High" : quality === "normal" ? "Standard" : "Data Saver";
@@ -2597,14 +2713,14 @@ function MobileNowPlayingModalBody({
                     aria-hidden="true"
                     className={cn(
                       "ambient-mesh-layer ambient-mesh-a absolute -inset-12 -z-[15] pointer-events-none",
-                      (isDocumentHidden || reduceMotion) && "ambient-mesh-paused",
+                      (isDocumentHidden || reduceMotion || isAudioSheetOpen || isSleepTimerSheetOpen) && "ambient-mesh-paused",
                     )}
                   />
                   <div
                     aria-hidden="true"
                     className={cn(
                       "ambient-mesh-layer ambient-mesh-b absolute -inset-12 -z-[15] pointer-events-none",
-                      (isDocumentHidden || reduceMotion) && "ambient-mesh-paused",
+                      (isDocumentHidden || reduceMotion || isAudioSheetOpen || isSleepTimerSheetOpen) && "ambient-mesh-paused",
                     )}
                   />
                 </>
@@ -3038,12 +3154,7 @@ function MobileNowPlayingModalBody({
                                 : "bg-white/[0.10] border-white/15 text-white/85 hover:bg-white/[0.16]",
                           )}
                         >
-                          {isEqActive && (
-                            <span
-                              aria-hidden="true"
-                              className="size-1.5 rounded-full bg-primary"
-                            />
-                          )}
+                          <AudioEffectsBadgeDot />
                           <span>{audioBadgeLabel}</span>
                         </button>
                       )}
@@ -3919,14 +4030,14 @@ function MobileNowPlayingModalBody({
         {/* Sleep Timer Bottom Sheet Modal */}
         <SleepTimerSheet
           isOpen={isSleepTimerSheetOpen}
-          onClose={() => setIsSleepTimerSheetOpen(false)}
+          onClose={handleCloseSleepTimerSheet}
           onTimerSet={handleTimerSet}
         />
 
         {/* Quick Audio Quality & Equalizer Sheet */}
         <AudioSettingsSheet
           isOpen={isAudioSheetOpen}
-          onClose={() => setIsAudioSheetOpen(false)}
+          onClose={handleCloseAudioSheet}
           onQualityChanged={handleQualityChanged}
         />
 

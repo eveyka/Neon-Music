@@ -361,12 +361,18 @@ export function Layout({
                   fullBleedContent
                     ? "p-0"
                     : isMobile
-                      ? "px-2.5 pt-0 pb-[calc(10rem+env(safe-area-inset-bottom,0px))]"
+                      ? "px-2.5 pt-0 pb-0"
                       : "p-4",
                 )}
                 data-page-scroll-root
               >
                 {children}
+                {isMobile && !fullBleedContent && (
+                  <div
+                    aria-hidden="true"
+                    className="w-full shrink-0 h-[calc(11rem+env(safe-area-inset-bottom,0px))]"
+                  />
+                )}
               </div>
               {!isMobile && showTransientScrollbar && scrollbarState.canScroll && (
                 <div

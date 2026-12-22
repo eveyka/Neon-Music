@@ -36,12 +36,44 @@ export function resolveTheme(preference = readThemePreference()): ResolvedTheme 
   return preference === "system" ? systemTheme() : preference;
 }
 
+function syncSystemChrome(isLight: boolean): void {
+  const themeColorMeta = document.querySelector('meta[name="theme-color"]');
+  if (themeColorMeta) {
+    themeColorMeta.setAttribute("content", isLight ? "#f2f2f2" : "#070707");
+  }
+  const bridge = (
+    window as unknown as {
+      AndroidMediaBridge?: { setSystemBarsLight?: (light: boolean) => void };
+    }
+  ).AndroidMediaBridge;
+  try {
+    bridge?.setSystemBarsLight?.(isLight);
+  } catch {
+    // Ignore when native bridge is unavailable
+  }
+}
+
+let pendingSystemBarSyncAttached = false;
+
 /**
  * Writes `data-theme` on <html>. Called before React mounts so the first paint is
  * already correct — a flash of the wrong theme is the classic failure here.
  */
 export function applyTheme(preference = readThemePreference()): void {
-  document.documentElement.setAttribute("data-theme", resolveTheme(preference));
+  const resolved = resolveTheme(preference);
+  const isLight = resolved === "light";
+  document.documentElement.setAttribute("data-theme", resolved);
+  syncSystemChrome(isLight);
+
+  if (!pendingSystemBarSyncAttached && typeof window !== "undefined") {
+    pendingSystemBarSyncAttached = true;
+    const resync = () => syncSystemChrome(resolveTheme(readThemePreference()) === "light");
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", resync, { once: true });
+    }
+    window.addEventListener("load", resync, { once: true });
+    window.setTimeout(resync, 600);
+  }
 }
 
 export function setThemePreference(preference: ThemePreference): void {

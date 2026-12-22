@@ -222,10 +222,10 @@ export const SurpriseMeCard = memo(function SurpriseMeCard({
       aria-label={`Surprise Me — ${tracks.length} songs ready to shuffle and play`}
       className={cn(
         "group/surprise relative w-[84vw] max-w-[340px] aspect-[4/5] min-h-[340px] shrink-0 snap-center",
-        "rounded-3xl overflow-hidden bg-neutral-950 border shadow-2xl",
+        "rounded-3xl overflow-hidden bg-card border shadow-lg",
         phase === "locked"
-          ? "border-primary/60 shadow-[0_20px_50px_rgba(0,0,0,0.85)]"
-          : "border-white/[0.1] hover:border-white/[0.24]",
+          ? "border-primary/60 shadow-[0_20px_50px_rgba(0,0,0,0.28)]"
+          : "border-border/70 hover:border-border",
         "select-none cursor-pointer text-left transition-transform duration-300 ease-out will-change-transform",
         "active:scale-[0.985] disabled:cursor-default",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background",
@@ -258,18 +258,18 @@ export const SurpriseMeCard = memo(function SurpriseMeCard({
         )}
       </AnimatePresence>
 
-      {/* Deep Vignette Scrim + Radial Primary Spotlight + Top 1px Specular Highlight */}
-      <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/95 via-black/55 to-black/40" />
+      {/* Theme-Adaptive Vignette Scrim + Radial Primary Spotlight + Top 1px Specular Highlight */}
+      <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-background/95 via-background/55 to-background/35" />
       <div
         className={cn(
           "pointer-events-none absolute inset-0 transition-opacity duration-500 will-change-[opacity]",
-          "bg-[radial-gradient(circle_at_50%_48%,hsl(var(--primary)/0.28)_0%,transparent_64%)]",
+          "bg-[radial-gradient(circle_at_50%_48%,hsl(var(--primary)/0.22)_0%,transparent_64%)]",
           phase === "idle" ? "opacity-55 group-hover/surprise:opacity-95" : "opacity-100",
         )}
       />
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/30 to-transparent"
+        className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-[var(--window-edge-highlight)] to-transparent"
       />
 
       {/* Foreground Content */}
@@ -277,10 +277,10 @@ export const SurpriseMeCard = memo(function SurpriseMeCard({
         {/* Top Header */}
         <div className="flex items-start justify-between gap-2">
           <div>
-            <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-white/60">
+            <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-muted-foreground">
               Surprise Mix
             </p>
-            <h3 className="text-xl sm:text-2xl font-black tracking-tight text-white leading-tight mt-0.5">
+            <h3 className="text-xl sm:text-2xl font-black tracking-tight text-foreground leading-tight mt-0.5">
               Surprise Me
             </h3>
           </div>
@@ -291,8 +291,8 @@ export const SurpriseMeCard = memo(function SurpriseMeCard({
               phase === "locked"
                 ? "bg-primary text-primary-foreground border-primary shadow-md"
                 : phase === "shuffling"
-                  ? "bg-white/15 text-white border-white/25"
-                  : "bg-white/[0.1] text-white/85 border-white/15",
+                  ? "bg-foreground/10 text-foreground border-border"
+                  : "bg-foreground/[0.07] text-foreground/80 border-border/60",
             )}
           >
             <AnimatePresence mode="wait" initial={false}>
@@ -522,8 +522,8 @@ export const SurpriseMeCard = memo(function SurpriseMeCard({
         </div>
 
         {/* Bottom Footer */}
-        <div className="pt-2.5 border-t border-white/10 flex items-center justify-between gap-3">
-          <p className="text-xs text-white/80 font-medium truncate">
+        <div className="pt-2.5 border-t border-border/60 flex items-center justify-between gap-3">
+          <p className="text-xs text-muted-foreground font-medium truncate">
             {phase === "shuffling"
               ? "Picking from your taste…"
               : phase === "locked" && winnerTrack
@@ -535,7 +535,7 @@ export const SurpriseMeCard = memo(function SurpriseMeCard({
             className={cn(
               "inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold shrink-0 transition-colors duration-200",
               phase === "locked"
-                ? "bg-white text-black shadow-sm"
+                ? "bg-foreground text-background shadow-sm"
                 : "bg-primary text-primary-foreground shadow-sm",
             )}
           >

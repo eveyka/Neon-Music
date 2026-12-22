@@ -65,11 +65,11 @@ const QuickPickItem = memo(function QuickPickItem({
       }}
       className={cn(
         "group relative flex items-center gap-3 p-1.5 sm:p-2 rounded-xl select-none cursor-pointer text-left",
-        "bg-transparent hover:bg-white/[0.08] active:bg-white/[0.12] transition-colors duration-150",
+        "bg-transparent hover:bg-foreground/[0.06] active:bg-foreground/[0.1] transition-colors duration-150",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
       )}
     >
-      <div className="relative size-12 sm:size-13 shrink-0 rounded-lg overflow-hidden bg-white/5 shadow-xs">
+      <div className="relative size-12 sm:size-13 shrink-0 rounded-lg overflow-hidden bg-muted shadow-xs">
         <TrackArtwork
           artworkUrl={track.artworkUrl}
           size={56}
@@ -80,16 +80,16 @@ const QuickPickItem = memo(function QuickPickItem({
         {/* Play overlay on hover */}
         <div className="absolute inset-0 bg-black/40 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-150">
           <div className="size-7 rounded-full bg-primary text-primary-foreground flex items-center justify-center shadow-md scale-90 group-hover:scale-100 transition-transform">
-            <PlayActiveIcon size={14} className="translate-x-0.5 fill-black text-black" />
+            <PlayActiveIcon size={14} className="translate-x-0.5 fill-current text-current" />
           </div>
         </div>
       </div>
 
       <div className="flex flex-1 min-w-0 flex-col justify-center gap-0.5">
-        <span className="truncate text-sm font-semibold tracking-tight text-white group-hover:text-primary transition-colors">
+        <span className="truncate text-sm font-semibold tracking-tight text-foreground group-hover:text-primary transition-colors">
           {track.title}
         </span>
-        <span className="truncate text-xs text-white/60">
+        <span className="truncate text-xs text-muted-foreground">
           {subtitle}
         </span>
       </div>
@@ -100,7 +100,7 @@ const QuickPickItem = memo(function QuickPickItem({
           e.stopPropagation();
           onContextMenu(e);
         }}
-        className="flex size-8 shrink-0 items-center justify-center rounded-full text-white/60 hover:bg-white/10 hover:text-white active:scale-90 transition-all opacity-90 sm:opacity-0 sm:group-hover:opacity-100"
+        className="flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-foreground/10 hover:text-foreground active:scale-90 transition-all opacity-90 sm:opacity-0 sm:group-hover:opacity-100"
         aria-label="More options"
       >
         <MenuDotsIcon size={16} />
@@ -395,9 +395,9 @@ export const BrowseShelves = memo(function BrowseShelves({
                         type="button"
                         onClick={() => onOpenPlaylist(playlist)}
                         onContextMenu={(event) => openPlaylistMenu(event, playlist)}
-                        className="group/hit flex w-36 sm:w-44 shrink-0 snap-center flex-col gap-2 rounded-2xl p-1.5 text-left transition-all hover:bg-white/[0.04] active:scale-95 cursor-pointer"
+                        className="group/hit flex w-36 sm:w-44 shrink-0 snap-center flex-col gap-2 rounded-2xl p-1.5 text-left transition-all hover:bg-foreground/[0.05] active:scale-95 cursor-pointer"
                       >
-                        <div className="relative size-36 sm:size-44 rounded-2xl overflow-hidden shadow-lg border border-white/10 bg-neutral-900">
+                        <div className="relative size-36 sm:size-44 rounded-2xl overflow-hidden shadow-lg border border-border/50 bg-muted">
                           <TrackArtwork
                             className="size-full object-cover group-hover/hit:scale-105 transition-transform duration-300"
                             size={176}

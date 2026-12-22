@@ -94,8 +94,8 @@ export function HomeDestinations({
             transition={{ type: "spring", stiffness: 450, damping: 25 }}
             className={cn(
               "group/dest relative flex items-center gap-3 overflow-hidden rounded-xl p-2.5 sm:p-3 text-left",
-              "bg-[#18181b]/70 border border-white/[0.08] shadow-sm",
-              "transition-all duration-200 hover:bg-[#202024] hover:border-white/[0.18]",
+              "bg-card border border-border/60 shadow-xs",
+              "transition-all duration-200 hover:bg-card/80 hover:border-border",
               "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
             )}
           >
@@ -109,13 +109,13 @@ export function HomeDestinations({
             </span>
 
             <span className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
-              <span className="truncate text-xs sm:text-sm font-bold leading-tight text-white tracking-tight">
+              <span className="truncate text-xs sm:text-sm font-bold leading-tight text-foreground tracking-tight">
                 {card.label}
               </span>
               <span
                 className={cn(
                   "truncate text-[10px] sm:text-[11px] leading-tight transition-colors",
-                  card.badge ? card.badgeColor : "text-white/50",
+                  card.badge ? card.badgeColor : "text-muted-foreground",
                 )}
               >
                 {card.badge ?? card.hint}

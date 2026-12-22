@@ -811,7 +811,7 @@ export const TrackRow = memo(function TrackRow({
       ? "bg-primary/[0.10] border-primary/35 shadow-[0_4px_16px_rgba(255,40,70,0.12)] ring-1 ring-primary/20"
       : isSelected
         ? "bg-primary/[0.15] border-primary/40 shadow-sm"
-        : "bg-white/[0.035] border-white/[0.06] hover:bg-white/[0.07] hover:border-white/[0.12]",
+        : "bg-card/55 border-border/50 hover:bg-foreground/[0.06] hover:border-border",
     className,
   );
 

@@ -89,13 +89,13 @@ export const CommunityPlaylistCard = memo(function CommunityPlaylistCard({
       onClick={() => onOpenPlaylist(playlist)}
       className={cn(
         "group/card w-[84vw] max-w-[340px] shrink-0 snap-center rounded-3xl",
-        "bg-[#18181a] border border-white/[0.08] hover:border-white/[0.18]",
-        "p-4 sm:p-5 flex flex-col gap-3.5 shadow-xl transition-all duration-200 select-none cursor-pointer",
+        "bg-card border border-border/60 hover:border-border",
+        "p-4 sm:p-5 flex flex-col gap-3.5 shadow-md transition-all duration-200 select-none cursor-pointer",
         className,
       )}
     >
       {/* ── Collage or Playlist Cover ──────────────────────────────────── */}
-      <div className="relative size-40 sm:size-44 mx-auto rounded-2xl overflow-hidden shadow-md bg-black/40 border border-white/5">
+      <div className="relative size-40 sm:size-44 mx-auto rounded-2xl overflow-hidden shadow-md bg-muted border border-border/50">
         {has4Tracks && tracks ? (
           <div className="grid grid-cols-2 grid-rows-2 size-full gap-0.5">
             {tracks.slice(0, 4).map((t, idx) => (
@@ -121,10 +121,10 @@ export const CommunityPlaylistCard = memo(function CommunityPlaylistCard({
       {/* ── Playlist Header (Title, Author, Circular Play Button) ────────── */}
       <div className="flex items-center justify-between gap-3 pt-0.5">
         <div className="flex flex-col min-w-0 flex-1">
-          <h3 className="truncate text-base sm:text-lg font-bold tracking-tight text-white group-hover/card:text-primary transition-colors">
+          <h3 className="truncate text-base sm:text-lg font-bold tracking-tight text-foreground group-hover/card:text-primary transition-colors">
             {playlist.title}
           </h3>
-          <span className="truncate text-xs text-white/60 mt-0.5">
+          <span className="truncate text-xs text-muted-foreground mt-0.5">
             {subtitle}
           </span>
         </div>
@@ -132,23 +132,23 @@ export const CommunityPlaylistCard = memo(function CommunityPlaylistCard({
         <button
           type="button"
           onClick={handlePlayPlaylist}
-          className="size-11 sm:size-12 rounded-full bg-white text-black flex items-center justify-center shadow-lg hover:scale-105 active:scale-95 transition-all shrink-0 cursor-pointer"
+          className="size-11 sm:size-12 rounded-full bg-foreground text-background flex items-center justify-center shadow-lg hover:scale-105 active:scale-95 transition-all shrink-0 cursor-pointer"
           aria-label={`Play ${playlist.title}`}
         >
-          <PlayActiveIcon size={20} className="translate-x-0.5 fill-black text-black" />
+          <PlayActiveIcon size={20} className="translate-x-0.5 fill-current text-current" />
         </button>
       </div>
 
       {/* ── 3 Preview Tracks ────────────────────────────────────────────── */}
-      <div className="flex flex-col gap-1 pt-1 border-t border-white/[0.06]">
+      <div className="flex flex-col gap-1 pt-1 border-t border-border/60">
         {isLoading && !tracks && (
           <div className="flex flex-col gap-2 py-1">
             {[1, 2, 3].map((i) => (
               <div key={i} className="flex items-center gap-3 p-1 animate-pulse">
-                <div className="size-10 rounded-lg bg-white/10 shrink-0" />
+                <div className="size-10 rounded-lg bg-muted shrink-0" />
                 <div className="flex flex-1 flex-col gap-1.5 min-w-0">
-                  <div className="h-3 w-3/4 rounded bg-white/10" />
-                  <div className="h-2.5 w-1/2 rounded bg-white/5" />
+                  <div className="h-3 w-3/4 rounded bg-muted" />
+                  <div className="h-2.5 w-1/2 rounded bg-muted/60" />
                 </div>
               </div>
             ))}
@@ -167,9 +167,9 @@ export const CommunityPlaylistCard = memo(function CommunityPlaylistCard({
                 handlePlayTrack(track, e as unknown as React.MouseEvent);
               }
             }}
-            className="group/track relative flex items-center gap-3 p-1.5 rounded-xl hover:bg-white/[0.08] active:bg-white/[0.12] transition-colors cursor-pointer text-left"
+            className="group/track relative flex items-center gap-3 p-1.5 rounded-xl hover:bg-foreground/[0.06] active:bg-foreground/[0.1] transition-colors cursor-pointer text-left"
           >
-            <div className="relative size-10 rounded-lg overflow-hidden shrink-0 bg-white/5 shadow-xs">
+            <div className="relative size-10 rounded-lg overflow-hidden shrink-0 bg-muted shadow-xs">
               <TrackArtwork
                 artworkUrl={track.artworkUrl}
                 size={40}
@@ -183,10 +183,10 @@ export const CommunityPlaylistCard = memo(function CommunityPlaylistCard({
             </div>
 
             <div className="flex flex-1 min-w-0 flex-col justify-center gap-0.5">
-              <span className="truncate text-xs sm:text-sm font-semibold text-white group-hover/track:text-primary transition-colors">
+              <span className="truncate text-xs sm:text-sm font-semibold text-foreground group-hover/track:text-primary transition-colors">
                 {track.title}
               </span>
-              <span className="truncate text-[11px] sm:text-xs text-white/60">
+              <span className="truncate text-[11px] sm:text-xs text-muted-foreground">
                 {track.artist || "Unknown Artist"}
               </span>
             </div>
@@ -197,7 +197,7 @@ export const CommunityPlaylistCard = memo(function CommunityPlaylistCard({
                 e.stopPropagation();
                 openTrackMenu(e, track);
               }}
-              className="flex size-7 shrink-0 items-center justify-center rounded-full text-white/50 hover:bg-white/10 hover:text-white active:scale-90 transition-all opacity-80 sm:opacity-0 sm:group-hover/track:opacity-100"
+              className="flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-foreground/10 hover:text-foreground active:scale-90 transition-all opacity-80 sm:opacity-0 sm:group-hover/track:opacity-100"
               aria-label="Track options"
             >
               <MenuDotsIcon size={14} />

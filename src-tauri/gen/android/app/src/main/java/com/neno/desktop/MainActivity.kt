@@ -564,6 +564,17 @@ class MainActivity : TauriActivity() {
 
     class WebAppInterface(private val activity: MainActivity) {
         @JavascriptInterface
+        fun setSystemBarsLight(isLight: Boolean) {
+            activity.runOnUiThread {
+                try {
+                    val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+                    controller.isAppearanceLightStatusBars = isLight
+                    controller.isAppearanceLightNavigationBars = isLight
+                } catch (_: Throwable) {}
+            }
+        }
+
+        @JavascriptInterface
         fun updateMedia(title: String, artist: String, isPlaying: Boolean) {
             activity.setMediaPlaybackActive(isPlaying)
             MediaPlaybackService.startOrUpdate(activity, title, artist, isPlaying, null, 0L, 0L, if (isPlaying) "playing" else "paused")
