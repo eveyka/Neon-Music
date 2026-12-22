@@ -228,7 +228,7 @@ export function DownloadsPage({
   };
 
   return (
-    <div className="flex flex-col gap-6 pb-40 md:pb-12 w-full max-w-full">
+    <div className="flex flex-col gap-6 pb-6 md:pb-12 w-full max-w-full">
       {/* ── Standalone Page Header (hidden when embedded in LibraryPage) ── */}
       {!embedded && (
         <header className="flex flex-col gap-1.5">

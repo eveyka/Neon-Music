@@ -154,17 +154,17 @@ export function MobilePlayerBarInner({ onOpenNowPlaying, className }: MobilePlay
           animate={{ y: 0, opacity: 1 }}
           exit={{ y: 20, opacity: 0 }}
           className={cn(
-            "relative w-full rounded-2xl overflow-hidden bg-[#18181b]/95 border border-white/10 px-3 py-2.5 shadow-[0_8px_32px_rgba(0,0,0,0.6)] flex items-center justify-between gap-3",
+            "relative w-full rounded-2xl overflow-hidden bg-popover/95 text-popover-foreground border border-[var(--window-edge)] px-3 py-2.5 shadow-[0_8px_28px_rgba(0,0,0,0.28)] flex items-center justify-between gap-3",
             className,
           )}
         >
           <div className="flex items-center gap-3 min-w-0 flex-1">
-            <div className="size-11 rounded-lg bg-white/10 shrink-0 flex items-center justify-center">
+            <div className="size-11 rounded-lg bg-muted shrink-0 flex items-center justify-center">
               <SpinnerSteps size={20} className="text-primary" />
             </div>
             <div className="flex flex-col min-w-0 flex-1">
-              <span className="truncate text-xs font-semibold text-white">Loading song...</span>
-              <span className="truncate text-[10px] text-white/50">Preparing stream</span>
+              <span className="truncate text-xs font-semibold text-popover-foreground">Loading song...</span>
+              <span className="truncate text-[10px] text-muted-foreground">Preparing stream</span>
             </div>
           </div>
           <div className="flex items-end gap-0.5 h-3.5 pr-2 shrink-0">
@@ -395,16 +395,16 @@ export function MobilePlayerBarInner({ onOpenNowPlaying, className }: MobilePlay
       onTouchCancel={handleTouchCancel}
       className={cn(
         "relative flex w-full flex-col overflow-hidden rounded-2xl transform-gpu [contain:layout_style_paint]",
-        "bg-[#16161b]/95 border border-white/[0.14]",
-        "shadow-[0_12px_32px_rgba(0,0,0,0.75),inset_0_1px_0_0_rgba(255,255,255,0.16)]",
+        "bg-popover/95 text-popover-foreground border border-[var(--window-edge)]",
+        "shadow-[0_12px_32px_rgba(0,0,0,0.38),0_4px_12px_rgba(0,0,0,0.18),inset_0_1px_0_0_var(--window-edge-highlight)]",
         "cursor-pointer select-none active:scale-[0.985] transition-transform duration-75 ease-out",
         className,
       )}
     >
       {/* Lightweight ambient tint (no expensive live blur filter over page scroll) */}
-      <div className="absolute inset-0 -z-10 bg-gradient-to-r from-white/[0.06] via-transparent to-primary/[0.08] pointer-events-none" />
+      <div className="absolute inset-0 -z-10 bg-gradient-to-r from-primary/[0.04] via-transparent to-primary/[0.08] pointer-events-none" />
       {/* Specular Top Shine */}
-      <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-white/25 to-transparent pointer-events-none" />
+      <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-[var(--window-edge-highlight)] to-transparent pointer-events-none" />
 
       {/* Top Progress Line */}
       <MiniPlayerProgress trackId={currentTrack.id} isPlaying={isPlaying} />
@@ -415,9 +415,9 @@ export function MobilePlayerBarInner({ onOpenNowPlaying, className }: MobilePlay
         <div
           ref={leftHintRef}
           aria-hidden="true"
-          className="pointer-events-none absolute inset-y-0 left-3 z-0 flex items-center gap-1 text-[11px] font-semibold text-white/85 opacity-0 origin-left will-change-[opacity,transform]"
+          className="pointer-events-none absolute inset-y-0 left-3 z-0 flex items-center gap-1 text-[11px] font-semibold text-popover-foreground/85 opacity-0 origin-left will-change-[opacity,transform]"
         >
-          <SkipPreviousIcon size={16} className="fill-white/85 text-white/85" />
+          <SkipPreviousIcon size={16} className="fill-current text-current" />
           <span>Prev</span>
         </div>
 
@@ -425,21 +425,21 @@ export function MobilePlayerBarInner({ onOpenNowPlaying, className }: MobilePlay
         <div
           ref={rightHintRef}
           aria-hidden="true"
-          className="pointer-events-none absolute inset-y-0 right-3 z-0 flex items-center gap-1 text-[11px] font-semibold text-white/85 opacity-0 origin-right will-change-[opacity,transform]"
+          className="pointer-events-none absolute inset-y-0 right-3 z-0 flex items-center gap-1 text-[11px] font-semibold text-popover-foreground/85 opacity-0 origin-right will-change-[opacity,transform]"
         >
           <span>Next</span>
-          <SkipNextIcon size={16} className="fill-white/85 text-white/85" />
+          <SkipNextIcon size={16} className="fill-current text-current" />
         </div>
 
         {/* Structured Content Row */}
         <div
           ref={contentRowRef}
-          className="relative z-10 flex items-center gap-3 px-2.5 py-1.5 transform-gpu"
+          className="relative z-10 flex items-center gap-2.5 px-2.5 py-1.5 transform-gpu"
         >
         {/* Track Artwork / Live Mini Video Thumbnail */}
         <div
           className={cn(
-            "relative h-11 shrink-0 overflow-hidden rounded-xl shadow-md border border-white/15 bg-black transition-[width] duration-200",
+            "relative h-11 shrink-0 overflow-hidden rounded-xl shadow-md border border-border/60 bg-muted transition-[width] duration-200",
             showMiniVideo ? "w-[72px]" : "w-11",
           )}
         >
@@ -467,24 +467,24 @@ export function MobilePlayerBarInner({ onOpenNowPlaying, className }: MobilePlay
 
           {/* Title & Artist - Cleanly Structured */}
           <div className="flex min-w-0 flex-1 flex-col justify-center overflow-hidden">
-            <span className="truncate text-sm font-semibold tracking-tight text-white leading-tight">
+            <span className="truncate text-sm font-semibold tracking-tight text-popover-foreground leading-tight">
               {currentTrack.title || "Unknown Track"}
             </span>
-            <span className="truncate text-xs font-normal text-white/60 leading-normal mt-0.5">
+            <span className="truncate text-xs font-normal text-muted-foreground leading-normal mt-0.5">
               {currentTrack.artist || "Unknown Artist"}
             </span>
           </div>
 
           {/* Action Icons */}
-          <div className="flex items-center gap-1 shrink-0">
-            {/* Cast / Like button */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {/* Like button */}
             <button
               type="button"
               onClick={handleToggleLike}
               onTouchStart={(e) => e.stopPropagation()}
               onTouchMove={(e) => e.stopPropagation()}
               onTouchEnd={(e) => e.stopPropagation()}
-              className="flex size-9 items-center justify-center text-white/70 hover:text-white active:scale-[0.98] active:opacity-80 transition-[transform,opacity,color]"
+              className="flex size-10 items-center justify-center rounded-full text-muted-foreground hover:text-popover-foreground active:scale-[0.94] active:opacity-80 transition-[transform,opacity,color] touch-manipulation"
               aria-label={isLiked ? "Unlike track" : "Like track"}
             >
               {isLiked ? (
@@ -501,15 +501,15 @@ export function MobilePlayerBarInner({ onOpenNowPlaying, className }: MobilePlay
               onTouchStart={(e) => e.stopPropagation()}
               onTouchMove={(e) => e.stopPropagation()}
               onTouchEnd={(e) => e.stopPropagation()}
-              className="flex size-10 items-center justify-center text-white hover:text-white/80 active:scale-90 active:opacity-80 transition-[transform,opacity]"
+              className="flex size-10 items-center justify-center rounded-full text-popover-foreground hover:opacity-80 active:scale-90 active:opacity-80 transition-[transform,opacity] touch-manipulation"
               aria-label={isPlaying ? "Pause" : "Play"}
             >
               {isLoading ? (
-                <SpinnerSteps size={20} className="text-white" />
+                <SpinnerSteps size={20} className="text-popover-foreground" />
               ) : isPlaying ? (
-                <PauseActiveIcon size={24} className="fill-white text-white" />
+                <PauseActiveIcon size={24} className="fill-current text-current" />
               ) : (
-                <PlayActiveIcon size={24} className="fill-white text-white translate-x-0.5" />
+                <PlayActiveIcon size={24} className="fill-current text-current translate-x-0.5" />
               )}
             </button>
 
@@ -520,10 +520,10 @@ export function MobilePlayerBarInner({ onOpenNowPlaying, className }: MobilePlay
               onTouchStart={(e) => e.stopPropagation()}
               onTouchMove={(e) => e.stopPropagation()}
               onTouchEnd={(e) => e.stopPropagation()}
-              className="flex size-9 items-center justify-center text-white/80 hover:text-white active:scale-90 active:opacity-80 transition-[transform,opacity]"
+              className="flex size-10 items-center justify-center rounded-full text-popover-foreground/85 hover:text-popover-foreground active:scale-90 active:opacity-80 transition-[transform,opacity] touch-manipulation"
               aria-label="Next track"
             >
-              <SkipNextIcon size={22} className="fill-white text-white" />
+              <SkipNextIcon size={22} className="fill-current text-current" />
             </button>
           </div>
         </div>

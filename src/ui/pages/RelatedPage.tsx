@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { SpinnerSteps } from "@/components/motion/loader";
+import { ArrowLeftIcon } from "@/ui/icons";
 import type { Album, Artist, BrowseShelf, Playlist, Track } from "../../datasource/types";
 import { libraryController, type PlayerControllerActions } from "../../player/playerStore";
 import { BrowseShelves } from "../components/BrowseShelves";
@@ -18,12 +19,14 @@ export function RelatedPage({
   onOpenAlbum,
   onOpenArtist,
   onOpenPlaylist,
+  onBack,
 }: {
   track: Track;
   playerController: PlayerControllerActions;
   onOpenAlbum: (album: Album) => void;
   onOpenArtist: (artist: Artist) => void;
   onOpenPlaylist: (playlist: Playlist) => void;
+  onBack?: () => void;
 }) {
   const [shelves, setShelves] = useState<BrowseShelf[] | null>(null);
 
@@ -45,19 +48,29 @@ export function RelatedPage({
   }, [track]);
 
   return (
-    <div className="flex flex-col gap-8">
-      <header className="flex items-center gap-4">
+    <div className="flex flex-col gap-5 sm:gap-8 pb-6 md:pb-8 overflow-x-hidden">
+      <header className="flex items-center gap-3 sm:gap-4 min-w-0">
+        {onBack && (
+          <button
+            type="button"
+            onClick={onBack}
+            className="flex size-10 shrink-0 items-center justify-center rounded-full bg-card border border-border/60 text-muted-foreground hover:text-foreground hover:bg-muted transition-colors active:scale-95 touch-manipulation"
+            aria-label="Go back"
+          >
+            <ArrowLeftIcon size={18} />
+          </button>
+        )}
         <TrackArtwork
-          className="size-16 shrink-0 rounded-xl object-cover"
+          className="size-14 sm:size-16 shrink-0 rounded-xl object-cover"
           size={64}
           artworkUrl={track.artworkUrl}
         />
-        <div className="flex min-w-0 flex-col gap-0.5">
-          <span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="text-[11px] sm:text-xs font-medium uppercase tracking-wide text-muted-foreground">
             Related to
           </span>
-          <h1 className="truncate text-2xl font-semibold text-foreground">{track.title}</h1>
-          <span className="truncate text-sm text-muted-foreground">{track.artist}</span>
+          <h1 className="truncate text-lg sm:text-2xl font-semibold text-foreground">{track.title}</h1>
+          <span className="truncate text-xs sm:text-sm text-muted-foreground">{track.artist}</span>
         </div>
       </header>
 

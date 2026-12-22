@@ -116,7 +116,7 @@ const TopResultLikeButton = memo(function TopResultLikeButton({
         "flex size-9 items-center justify-center rounded-full border transition-[transform,background-color,color] active:scale-90",
         isLiked
           ? "bg-primary/20 border-primary/40 text-primary"
-          : "bg-white/[0.08] border-white/15 text-white/80 hover:bg-white/[0.14] hover:text-white",
+          : "bg-card border-border/60 text-foreground/80 hover:bg-muted hover:text-foreground",
       )}
     >
       {isLiked ? <HeartActiveIcon size={17} /> : <HeartIcon size={17} />}
@@ -452,12 +452,12 @@ export const SearchResultsPage = memo(function SearchResultsPage({
   );
 
   return (
-    <div className="flex flex-col gap-4 sm:gap-5 pb-44 md:pb-16 px-0.5 sm:px-4">
+    <div className="flex flex-col gap-4 sm:gap-5 pb-6 md:pb-16 px-0.5 sm:px-4">
       {/* ── Compact YouTube Music Search Header & Scope Chips ── */}
       <header className="flex flex-col gap-2.5 pt-0.5">
         <div className="flex items-center gap-2">
           {onEditSearch ? (
-            <div className="flex flex-1 min-w-0 items-center gap-1 rounded-full bg-white/[0.08] hover:bg-white/[0.12] border border-white/[0.10] h-10 pl-3.5 pr-1.5 transition-colors">
+            <div className="flex flex-1 min-w-0 items-center gap-1 rounded-full bg-card hover:bg-muted/80 border border-border/60 h-10 pl-3.5 pr-1.5 transition-colors">
               <button
                 type="button"
                 onClick={onEditSearch}
@@ -481,7 +481,7 @@ export const SearchResultsPage = memo(function SearchResultsPage({
                     e.stopPropagation();
                     onClearSearch();
                   }}
-                  className="flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:text-foreground hover:bg-white/10 active:scale-90 transition-colors"
+                  className="flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:text-foreground hover:bg-muted active:scale-90 transition-colors touch-manipulation"
                   aria-label="Clear search query"
                 >
                   <CloseIcon size={16} />
@@ -494,7 +494,7 @@ export const SearchResultsPage = memo(function SearchResultsPage({
                 {query}
               </h1>
               {!isLoading && totalResultsCount > 0 && (
-                <span className="shrink-0 rounded-full bg-white/[0.08] px-2.5 py-0.5 text-[11px] font-semibold tabular-nums text-muted-foreground">
+                <span className="shrink-0 rounded-full bg-muted px-2.5 py-0.5 text-[11px] font-semibold tabular-nums text-muted-foreground">
                   {totalResultsCount} results
                 </span>
               )}
@@ -523,7 +523,7 @@ export const SearchResultsPage = memo(function SearchResultsPage({
                     "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                     isActive
                       ? "bg-foreground text-background shadow-xs font-bold"
-                      : "bg-white/[0.08] border border-white/[0.08] text-foreground/80 hover:bg-white/[0.14] hover:text-foreground",
+                      : "bg-card border border-border/60 text-foreground/80 hover:bg-muted hover:text-foreground",
                   )}
                 >
                   <span>{item.label}</span>
@@ -614,7 +614,7 @@ export const SearchResultsPage = memo(function SearchResultsPage({
                     "group/hero relative flex flex-col sm:flex-row sm:items-center gap-4 rounded-2xl border p-4 sm:p-5 cursor-pointer transition-[transform,background-color,border-color] active:scale-[0.99]",
                     isHeroPlaying
                       ? "bg-primary/[0.12] border-primary/40"
-                      : "bg-gradient-to-br from-white/[0.08] via-white/[0.04] to-transparent border-white/[0.10] hover:border-white/20",
+                      : "bg-card border-border/60 hover:border-border",
                     selected(heroIdx),
                   )}
                 >
@@ -625,7 +625,7 @@ export const SearchResultsPage = memo(function SearchResultsPage({
                     loading="eager"
                     variant={heroResult.kind === "artist" ? "artist" : "track"}
                     className={cn(
-                      "size-20 sm:size-24 shrink-0 object-cover shadow-xl ring-1 ring-white/15",
+                      "size-20 sm:size-24 shrink-0 object-cover shadow-xl ring-1 ring-border/60",
                       heroResult.kind === "artist" ? "rounded-full" : "rounded-xl",
                     )}
                   />
@@ -665,7 +665,7 @@ export const SearchResultsPage = memo(function SearchResultsPage({
                             playerController.addToQueue(heroResult.item);
                           }}
                           aria-label={`Add ${heroResult.item.title} to queue`}
-                          className="flex size-9 items-center justify-center rounded-full border border-white/15 bg-white/[0.08] text-white/85 hover:bg-white/[0.15] active:scale-90 transition-[transform,background-color]"
+                          className="flex size-9 items-center justify-center rounded-full border border-border/60 bg-muted/60 text-foreground hover:bg-muted active:scale-90 transition-[transform,background-color]"
                         >
                           <ListIcon size={17} />
                         </button>
@@ -693,7 +693,7 @@ export const SearchResultsPage = memo(function SearchResultsPage({
                   <h2 className="text-base sm:text-lg font-bold tracking-tight text-foreground">
                     {scope === "videos" ? "Videos" : "Songs"}
                   </h2>
-                  <span className="rounded-full bg-white/[0.08] px-2 py-0.5 text-[11px] font-semibold tabular-nums text-muted-foreground">
+                  <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-semibold tabular-nums text-muted-foreground">
                     {scopedResults.tracks.length}
                   </span>
                   {scope === "all" && scopedResults.tracks.length > 6 && (
@@ -727,7 +727,7 @@ export const SearchResultsPage = memo(function SearchResultsPage({
                   <button
                     type="button"
                     onClick={shuffleSongs}
-                    className="flex size-7.5 sm:size-auto sm:px-3 sm:py-1 items-center justify-center gap-1.5 rounded-full bg-white/[0.08] border border-white/[0.08] text-xs font-medium text-foreground transition-colors active:scale-95 hover:bg-white/[0.14]"
+                    className="flex size-8 sm:size-auto sm:px-3 sm:py-1 items-center justify-center gap-1.5 rounded-full bg-card border border-border/60 text-xs font-medium text-foreground transition-colors active:scale-95 hover:bg-muted"
                     title="Shuffle search results"
                     aria-label="Shuffle search results"
                   >
@@ -782,7 +782,7 @@ export const SearchResultsPage = memo(function SearchResultsPage({
                 <button
                   type="button"
                   onClick={() => setScope("songs")}
-                  className="self-start rounded-full border border-white/[0.10] bg-white/[0.06] hover:bg-white/[0.12] px-4 py-1.5 text-xs font-semibold text-foreground transition-colors active:scale-95"
+                  className="self-start rounded-full border border-border/60 bg-card hover:bg-muted px-4 py-1.5 text-xs font-semibold text-foreground transition-colors active:scale-95"
                 >
                   Show all songs ({results.tracks.length}+)
                 </button>
@@ -807,7 +807,7 @@ export const SearchResultsPage = memo(function SearchResultsPage({
                     <UserActiveIcon size={15} />
                   </div>
                   <h2 className="text-base sm:text-lg font-bold tracking-tight text-foreground">Artists</h2>
-                  <span className="rounded-full bg-white/[0.08] px-2 py-0.5 text-[11px] font-semibold tabular-nums text-muted-foreground">
+                  <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-semibold tabular-nums text-muted-foreground">
                     {scopedResults.artists.length}
                   </span>
                   {scope === "all" && (
@@ -844,7 +844,7 @@ export const SearchResultsPage = memo(function SearchResultsPage({
                       type="button"
                       data-selectable-index={index}
                       className={cn(
-                        "group/artist relative flex flex-col items-center rounded-2xl bg-card/50 border border-white/[0.08] p-3 text-center transition-colors",
+                        "group/artist relative flex flex-col items-center rounded-2xl bg-card/70 border border-border/60 p-3 text-center transition-colors",
                         scope === "all" && isMobile ? "w-32 shrink-0 snap-center" : "w-full",
                         "active:scale-95 hover:bg-card hover:border-primary/40",
                         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
@@ -887,7 +887,7 @@ export const SearchResultsPage = memo(function SearchResultsPage({
                   <AlbumActiveIcon size={15} />
                 </div>
                 <h2 className="text-base sm:text-lg font-bold tracking-tight text-foreground">Albums</h2>
-                <span className="rounded-full bg-white/[0.08] px-2 py-0.5 text-[11px] font-semibold tabular-nums text-muted-foreground">
+                <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-semibold tabular-nums text-muted-foreground">
                   {scopedResults.albums.length}
                 </span>
                 {scope === "all" && (
@@ -951,7 +951,7 @@ export const SearchResultsPage = memo(function SearchResultsPage({
                   <PlaylistActiveIcon size={15} />
                 </div>
                 <h2 className="text-base sm:text-lg font-bold tracking-tight text-foreground">Playlists</h2>
-                <span className="rounded-full bg-white/[0.08] px-2 py-0.5 text-[11px] font-semibold tabular-nums text-muted-foreground">
+                <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-semibold tabular-nums text-muted-foreground">
                   {scopedResults.playlists.length}
                 </span>
                 {scope === "all" && (

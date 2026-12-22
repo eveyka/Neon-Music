@@ -51,7 +51,7 @@ const EXPLORE_CATEGORIES = [
     browseTab: "explore",
     query: "New Releases",
     Icon: NewReleasesIcon,
-    bg: "bg-[#181818]",
+    bg: "bg-card",
   },
   {
     id: "charts",
@@ -59,7 +59,7 @@ const EXPLORE_CATEGORIES = [
     browseTab: "charts",
     query: "Top Charts",
     Icon: TrendingUpIcon,
-    bg: "bg-[#181818]",
+    bg: "bg-card",
   },
   {
     id: "moods-genres",
@@ -67,7 +67,7 @@ const EXPLORE_CATEGORIES = [
     browseTab: "moods",
     query: "Moods & genres",
     Icon: SmileFaceIcon,
-    bg: "bg-[#181818]",
+    bg: "bg-card",
   },
   {
     id: "podcasts",
@@ -75,7 +75,7 @@ const EXPLORE_CATEGORIES = [
     browseTab: "podcasts",
     query: "Podcasts",
     Icon: PodcastIcon,
-    bg: "bg-[#181818]",
+    bg: "bg-card",
   },
 ];
 
@@ -785,8 +785,8 @@ export function SearchOverlay({
       exit={{ opacity: 0 }}
       transition={{ duration: isMobile ? 0.08 : 0.14, ease: "easeOut" }}
       className={cn(
-        "fixed inset-0 z-30 flex flex-col bg-black text-foreground select-none overflow-hidden",
-        !isMobile && "md:z-[70] md:bg-black/90 md:backdrop-blur-xl md:justify-start md:pt-6",
+        "fixed inset-0 z-50 flex flex-col bg-background text-foreground select-none overflow-hidden",
+        !isMobile && "md:z-[70] md:bg-background/95 md:backdrop-blur-xl md:justify-start md:pt-6",
       )}
       role="dialog"
       aria-modal="true"
@@ -800,13 +800,13 @@ export function SearchOverlay({
         className={cn("flex flex-1 flex-col h-full w-full mx-auto", !isMobile && "max-w-2xl")}
       >
         {/* ────────────── Top YouTube Music Search Bar ────────────── */}
-        <header className="sticky top-0 z-20 flex items-center gap-2.5 px-3 pt-[max(env(safe-area-inset-top,0px),12px)] pb-3 bg-black md:bg-transparent">
+        <header className="sticky top-0 z-20 flex items-center gap-2.5 px-3 pt-[max(env(safe-area-inset-top,0px),12px)] pb-3 bg-background md:bg-transparent">
           {/* Search Pill Capsule (Back Arrow + Input + Clear/Mic inside) */}
-          <div className="relative flex min-w-0 flex-1 h-11 items-center gap-2 rounded-full bg-[#212121] pl-2 pr-2">
+          <div className="relative flex min-w-0 flex-1 h-12 items-center gap-1 rounded-full bg-card border border-border/60 pl-1 pr-1">
             <button
               type="button"
               onClick={onDismiss ?? onClose}
-              className="flex size-8 shrink-0 items-center justify-center rounded-full text-white/90 transition-transform active:scale-90 hover:bg-white/10 hover:text-white"
+              className="flex size-10 shrink-0 items-center justify-center rounded-full text-foreground/90 transition-transform active:scale-90 hover:bg-muted hover:text-foreground touch-manipulation"
               aria-label="Back"
             >
               <ArrowLeftIcon size={21} />
@@ -823,12 +823,12 @@ export function SearchOverlay({
               onKeyDown={handleKeyDown}
               placeholder="Type to search"
               aria-label="Type to search"
-              className="w-full min-w-0 bg-transparent text-[16px] font-normal text-white placeholder:text-white/55 outline-none"
+              className="w-full min-w-0 bg-transparent text-[16px] font-normal text-foreground placeholder:text-muted-foreground outline-none"
               autoFocus
             />
 
             {isLoading && (
-              <div className="flex size-7 shrink-0 items-center justify-center text-white/70">
+              <div className="flex size-7 shrink-0 items-center justify-center text-muted-foreground">
                 <SpinnerSteps size={16} color="currentColor" />
               </div>
             )}
@@ -841,7 +841,7 @@ export function SearchOverlay({
                   onQueryChange?.("");
                   inputRef.current?.focus();
                 }}
-                className="flex size-8 shrink-0 items-center justify-center rounded-full text-white/70 hover:text-white active:scale-90"
+                className="flex size-10 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground active:scale-90 touch-manipulation"
                 aria-label="Clear search"
               >
                 <CloseIcon size={18} />
@@ -850,7 +850,7 @@ export function SearchOverlay({
               <button
                 type="button"
                 onClick={startVoiceSearch}
-                className="flex size-8 shrink-0 items-center justify-center rounded-full text-white/90 transition-transform hover:bg-white/10 hover:text-white active:scale-90"
+                className="flex size-10 shrink-0 items-center justify-center rounded-full text-foreground/90 transition-transform hover:bg-muted hover:text-foreground active:scale-90 touch-manipulation"
                 aria-label="Voice search"
                 title="Voice search"
               >
@@ -863,7 +863,7 @@ export function SearchOverlay({
           <button
             type="button"
             onClick={() => setIsSoundModalOpen(true)}
-            className="flex size-11 shrink-0 items-center justify-center rounded-full bg-[#212121] text-white/90 transition-transform hover:bg-[#2a2a2a] hover:text-white active:scale-90"
+            className="flex size-12 shrink-0 items-center justify-center rounded-full bg-card border border-border/60 text-foreground/90 transition-transform hover:bg-muted hover:text-foreground active:scale-90 touch-manipulation"
             aria-label="Search with sound or hum"
             title="Sound search"
           >
@@ -872,7 +872,7 @@ export function SearchOverlay({
         </header>
 
         {/* ────────────── Search Screen Body ────────────── */}
-        <div className="flex-1 overflow-y-auto overscroll-contain px-4 py-2 pb-[calc(10rem+env(safe-area-inset-bottom,0px))] md:pb-16 no-scrollbar">
+        <div className="flex-1 overflow-y-auto overscroll-contain px-4 py-2 pb-[max(env(safe-area-inset-bottom,0px),24px)] md:pb-16 no-scrollbar">
           {query.trim().length >= 1 ? (
             /* ────────────── ACTIVE QUERY: TOP RESULT, SUGGESTIONS & PREVIEWS ────────────── */
             <div className="flex flex-col gap-5 pt-1">
@@ -881,7 +881,7 @@ export function SearchOverlay({
                 <button
                   type="button"
                   onClick={() => submitQuery(didYouMeanSuggestion, false)}
-                  className="flex items-center gap-2 rounded-xl bg-white/[0.06] border border-white/10 px-3.5 py-2 text-left text-xs text-white/75 hover:bg-white/[0.10] active:scale-[0.99] transition-[transform,background-color]"
+                  className="flex items-center gap-2 rounded-xl bg-card border border-border/60 px-3.5 py-2.5 text-left text-xs text-muted-foreground hover:bg-muted active:scale-[0.99] transition-[transform,background-color]"
                 >
                   <span>Did you mean:</span>
                   <span className="font-bold text-primary underline underline-offset-2">
@@ -894,7 +894,7 @@ export function SearchOverlay({
               {/* Top Result Preview Card (placed above Suggestions so it stays visible above mobile keyboard) */}
               {preview && (
                 <section className="flex flex-col gap-1.5">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-white/50 px-1">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground px-1">
                     Top Result
                   </span>
                   <button
@@ -909,7 +909,7 @@ export function SearchOverlay({
                             ? (event) => openAlbumMenu(event, preview.value)
                             : undefined
                     }
-                    className="flex w-full items-center gap-3.5 rounded-2xl bg-[#1e1e1e] p-3 text-left transition-all active:scale-[0.98] hover:bg-[#252525] border border-white/5"
+                    className="flex w-full items-center gap-3.5 rounded-2xl bg-card p-3 text-left transition-[transform,background-color] active:scale-[0.98] hover:bg-muted border border-border/60"
                   >
                     <TrackArtwork
                       className={cn(
@@ -932,10 +932,10 @@ export function SearchOverlay({
                               ? "Playlist"
                               : "Song"}
                       </span>
-                      <strong className="truncate text-sm font-bold text-white">
+                      <strong className="truncate text-sm font-bold text-foreground">
                         {preview.type === "artist" ? preview.value.name : preview.value.title}
                       </strong>
-                      <span className="truncate text-xs text-white/50 mt-0.5">
+                      <span className="truncate text-xs text-muted-foreground mt-0.5">
                         {preview.type === "playlist"
                           ? `Playlist · ${preview.value.owner}`
                           : preview.type === "album"
@@ -945,7 +945,7 @@ export function SearchOverlay({
                               : preview.value.artist}
                       </span>
                     </div>
-                    <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-white text-black shadow-md transition-transform active:scale-90">
+                    <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-foreground text-background shadow-md transition-transform active:scale-90">
                       <PlayActiveIcon size={16} />
                     </div>
                   </button>
@@ -955,29 +955,29 @@ export function SearchOverlay({
               {/* Autocomplete Suggestions with ↗ arrow to fill */}
               {suggestions.length > 0 && (
                 <section className="flex flex-col gap-1.5">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-white/50 px-1">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground px-1">
                     Suggestions
                   </span>
-                  <div className="flex flex-col divide-y divide-white/5 rounded-2xl bg-[#141416] border border-white/10 overflow-hidden">
+                  <div className="flex flex-col divide-y divide-border/50 rounded-2xl bg-card border border-border/60 overflow-hidden">
                     {suggestions.map((suggestion) => (
                       <div
                         key={suggestion}
-                        className="flex items-center justify-between gap-2 py-2 px-3 hover:bg-white/5 transition-colors"
+                        className="flex items-center justify-between gap-2 py-2 px-3 hover:bg-muted/70 transition-colors"
                       >
                         <button
                           type="button"
                           onClick={() => submitQuery(suggestion, false)}
                           className="flex flex-1 min-w-0 items-center gap-3 text-left focus:outline-none"
                         >
-                          <SearchIcon size={16} className="shrink-0 text-white/50" />
-                          <span className="truncate text-sm font-medium text-white">
+                          <SearchIcon size={16} className="shrink-0 text-muted-foreground" />
+                          <span className="truncate text-sm font-medium text-foreground">
                             {suggestion}
                           </span>
                         </button>
                         <button
                           type="button"
                           onClick={() => handleFillQuery(suggestion)}
-                          className="flex size-8 shrink-0 items-center justify-center rounded-full text-white/50 hover:text-white hover:bg-white/5 active:scale-90"
+                          className="flex size-9 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:text-foreground hover:bg-muted active:scale-90 touch-manipulation"
                           aria-label={`Insert ${suggestion}`}
                         >
                           <ArrowUpLeftIcon size={17} />
@@ -992,7 +992,7 @@ export function SearchOverlay({
               {isLoading && searchResults.tracks.length === 0 ? (
                 <section className="flex flex-col gap-1.5">
                   <div className="flex items-center justify-between px-1">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-white/50">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
                       Songs
                     </span>
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-primary animate-pulse">
@@ -1000,13 +1000,13 @@ export function SearchOverlay({
                       <span>Loading songs...</span>
                     </div>
                   </div>
-                  <div className="flex flex-col divide-y divide-white/5 rounded-2xl bg-[#18181a] border border-white/5 overflow-hidden">
+                  <div className="flex flex-col divide-y divide-border/50 rounded-2xl bg-card border border-border/60 overflow-hidden">
                     {Array.from({ length: 6 }).map((_, i) => (
                       <div key={i} className="flex items-center gap-3 px-3 py-2.5 animate-pulse">
-                        <div className="size-11 shrink-0 rounded-lg bg-white/10" />
+                        <div className="size-11 shrink-0 rounded-lg bg-muted" />
                         <div className="flex flex-1 flex-col gap-1.5 min-w-0">
-                          <div className="h-3.5 w-3/5 rounded bg-white/10" />
-                          <div className="h-2.5 w-2/5 rounded bg-white/5" />
+                          <div className="h-3.5 w-3/5 rounded bg-muted" />
+                          <div className="h-2.5 w-2/5 rounded bg-muted/60" />
                         </div>
                       </div>
                     ))}
@@ -1016,10 +1016,10 @@ export function SearchOverlay({
                 <section className="flex flex-col gap-1.5">
                   <div className="flex items-center justify-between px-1">
                     <div className="flex items-center gap-2">
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-white/50">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
                         Songs
                       </span>
-                      <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold text-white/70">
+                      <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-bold text-muted-foreground">
                         {searchResults.tracks.length}
                       </span>
                       {isLoading && (
@@ -1036,11 +1036,11 @@ export function SearchOverlay({
                       View all results
                     </button>
                   </div>
-                  <div className="flex flex-col divide-y divide-white/5 rounded-2xl bg-[#18181a] border border-white/5 overflow-hidden">
+                  <div className="flex flex-col divide-y divide-border/50 rounded-2xl bg-card border border-border/60 overflow-hidden">
                     {searchResults.tracks.slice(0, 15).map((track) => (
                       <div
                         key={track.id}
-                        className="group flex items-center gap-3 px-3 py-2.5 transition-colors hover:bg-white/5 active:bg-white/10"
+                        className="group flex items-center gap-3 px-3 py-2.5 transition-colors hover:bg-muted/70 active:bg-muted"
                       >
                         <button
                           type="button"
@@ -1065,10 +1065,10 @@ export function SearchOverlay({
                             </div>
                           </div>
                           <div className="flex min-w-0 flex-1 flex-col">
-                            <span className="truncate text-sm font-medium text-white group-hover:text-primary transition-colors">
+                            <span className="truncate text-sm font-medium text-foreground group-hover:text-primary transition-colors">
                               {track.title}
                             </span>
-                            <span className="truncate text-xs text-white/50">
+                            <span className="truncate text-xs text-muted-foreground">
                               {track.artist}
                               {track.durationSec ? ` · ${formatMinutesSeconds(track.durationSec)}` : ""}
                             </span>
@@ -1077,7 +1077,7 @@ export function SearchOverlay({
                         <button
                           type="button"
                           onClick={(event) => openTrackMenu(event, track)}
-                          className="flex size-8 shrink-0 items-center justify-center text-white/60 hover:text-white active:scale-90"
+                          className="flex size-9 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:text-foreground hover:bg-muted active:scale-90 touch-manipulation"
                           aria-label={`Options for ${track.title}`}
                         >
                           <MenuDotsIcon size={18} />
@@ -1091,7 +1091,7 @@ export function SearchOverlay({
               {/* Instant Artists Preview */}
               {searchResults.artists.length > 0 && (
                 <section className="flex flex-col gap-2">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-white/50 px-1">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground px-1">
                     Artists
                   </span>
                   <div className="flex gap-3 overflow-x-auto pb-1 no-scrollbar [touch-action:pan-x_pan-y] [-webkit-overflow-scrolling:touch]">
@@ -1104,10 +1104,10 @@ export function SearchOverlay({
                           onOpenArtist(artist);
                           onClose();
                         }}
-                        className="group flex w-24 shrink-0 flex-col items-center gap-1.5 rounded-2xl bg-[#181818] p-2.5 text-center transition-all active:scale-95 hover:bg-[#222]"
+                        className="group flex w-24 shrink-0 flex-col items-center gap-1.5 rounded-2xl bg-card border border-border/50 p-2.5 text-center transition-[transform,background-color] active:scale-95 hover:bg-muted"
                       >
                         <TrackArtwork
-                          className="size-16 rounded-full object-cover shadow-sm ring-1 ring-white/10 group-hover:ring-primary/60 transition-all"
+                          className="size-16 rounded-full object-cover shadow-sm ring-1 ring-border group-hover:ring-primary/60 transition-colors"
                           size={64}
                           artworkUrl={artist.artworkUrl}
                           iconSize={28}
@@ -1115,10 +1115,10 @@ export function SearchOverlay({
                           preferProxy
                           variant="artist"
                         />
-                        <span className="w-full truncate text-xs font-semibold text-white">
+                        <span className="w-full truncate text-xs font-semibold text-foreground">
                           {artist.name}
                         </span>
-                        <span className="w-full truncate text-[10px] text-white/50">
+                        <span className="w-full truncate text-[10px] text-muted-foreground">
                           {artist.subscriberCount || "Artist"}
                         </span>
                       </button>
@@ -1131,7 +1131,7 @@ export function SearchOverlay({
               <button
                 type="button"
                 onClick={() => submitQuery(query, false)}
-                className="flex w-full items-center justify-center gap-2 rounded-2xl bg-white/10 border border-white/10 py-3 text-sm font-semibold text-white transition-all active:scale-[0.98] hover:bg-white/15 mt-1"
+                className="flex w-full items-center justify-center gap-2 rounded-2xl bg-muted border border-border/60 py-3 text-sm font-semibold text-foreground transition-[transform,background-color] active:scale-[0.98] hover:bg-muted/80 mt-1"
               >
                 <SearchIcon size={16} />
                 <span>Search all results for &ldquo;{query}&rdquo;</span>
@@ -1143,13 +1143,13 @@ export function SearchOverlay({
               {recentSearches.length > 0 && (
                 <section className="flex flex-col gap-3">
                   <div className="flex items-center justify-between">
-                    <h2 className="text-[15px] font-normal text-white/75">
+                    <h2 className="text-[15px] font-normal text-foreground/80">
                       Recent searches
                     </h2>
                     <button
                       type="button"
                       onClick={clearAllRecentSearches}
-                      className="text-xs font-medium text-white/45 hover:text-white transition-colors active:scale-95"
+                      className="text-xs font-medium text-muted-foreground hover:text-foreground transition-colors active:scale-95 py-1 px-2"
                     >
                       Clear all
                     </button>
@@ -1178,7 +1178,7 @@ export function SearchOverlay({
                           }}
                           className="group flex w-[76px] shrink-0 flex-col text-left transition-transform active:scale-95"
                         >
-                          <div className="relative size-[76px] overflow-hidden rounded-lg bg-[#181818]">
+                          <div className="relative size-[76px] overflow-hidden rounded-lg bg-card">
                             <TrackArtwork
                               className={cn(
                                 "size-full object-cover transition-transform duration-300 group-hover:scale-105",
@@ -1191,7 +1191,7 @@ export function SearchOverlay({
                               variant={item.type === "artist" ? "artist" : "track"}
                             />
                           </div>
-                          <span className="mt-1.5 w-full truncate text-[12px] font-normal text-white/95 leading-tight">
+                          <span className="mt-1.5 w-full truncate text-[12px] font-normal text-foreground leading-tight">
                             {item.title || item.query}
                           </span>
                         </button>
@@ -1205,23 +1205,23 @@ export function SearchOverlay({
                       {searchedQueries.slice(0, MAX_RECENT_SEARCHES).map((item) => (
                         <div
                           key={item.id}
-                          className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.08] border border-white/10 pl-3 pr-1.5 py-1.5 text-xs font-medium text-white hover:bg-white/[0.12] transition-colors"
+                          className="inline-flex items-center gap-1 rounded-full bg-card border border-border/60 pl-3 pr-1 py-1 text-xs font-medium text-foreground hover:bg-muted transition-colors"
                         >
                           <button
                             type="button"
                             onClick={() => submitQuery(item.query, false)}
-                            className="inline-flex items-center gap-1.5 truncate max-w-[180px] text-left focus:outline-none"
+                            className="inline-flex items-center gap-1.5 truncate max-w-[180px] py-0.5 text-left focus:outline-none touch-manipulation"
                           >
-                            <HistoryIcon size={14} className="shrink-0 text-white/60" />
+                            <HistoryIcon size={14} className="shrink-0 text-muted-foreground" />
                             <span className="truncate">{item.query}</span>
                           </button>
                           <button
                             type="button"
                             onClick={() => removeRecentSearch(item.id)}
-                            className="flex size-5 shrink-0 items-center justify-center rounded-full text-white/50 hover:text-white hover:bg-white/15 active:scale-90"
+                            className="flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:text-foreground hover:bg-muted active:scale-90 touch-manipulation"
                             aria-label={`Remove ${item.query} from recent searches`}
                           >
-                            <CloseIcon size={13} />
+                            <CloseIcon size={14} />
                           </button>
                         </div>
                       ))}
@@ -1246,12 +1246,12 @@ export function SearchOverlay({
                         }
                       }}
                       className={cn(
-                        "flex flex-col justify-between h-[88px] rounded-xl p-4 text-left transition-all active:scale-[0.97] hover:bg-[#222222]",
+                        "flex flex-col justify-between h-[88px] rounded-xl p-4 text-left border border-border/50 transition-[transform,background-color] active:scale-[0.97] hover:bg-muted",
                         cat.bg,
                       )}
                     >
-                      <cat.Icon size={22} className="text-white/95" />
-                      <span className="text-[15px] font-medium text-white tracking-tight">
+                      <cat.Icon size={22} className="text-foreground" />
+                      <span className="text-[15px] font-medium text-foreground tracking-tight">
                         {cat.label}
                       </span>
                     </button>
@@ -1273,7 +1273,7 @@ export function SearchOverlay({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.18, ease: "easeOut" }}
-          className="fixed inset-0 z-[80] flex flex-col items-center justify-between bg-black/95 p-6 backdrop-blur-2xl"
+          className="fixed inset-0 z-[80] flex flex-col items-center justify-between bg-background/95 p-6 pt-[max(env(safe-area-inset-top,0px),24px)] pb-[max(env(safe-area-inset-bottom,0px),24px)] backdrop-blur-2xl"
           role="dialog"
           aria-label="Voice Search"
         >
@@ -1281,7 +1281,7 @@ export function SearchOverlay({
             <button
               type="button"
               onClick={stopVoiceSearch}
-              className="flex size-10 items-center justify-center rounded-full text-white/70 hover:bg-white/10 hover:text-white"
+              className="flex size-10 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground touch-manipulation"
               aria-label="Close voice search"
             >
               <CloseIcon size={24} />
@@ -1296,13 +1296,13 @@ export function SearchOverlay({
                   <span className="absolute inset-2 rounded-full bg-primary/30 animate-pulse" />
                 </>
               )}
-              <div className="relative flex size-20 items-center justify-center rounded-full bg-primary text-white shadow-xl">
+              <div className="relative flex size-20 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-xl">
                 <MicIcon size={36} />
               </div>
             </div>
 
             <div className="flex flex-col gap-2">
-              <h3 className="text-xl font-bold text-white">
+              <h3 className="text-xl font-bold text-foreground">
                 {voiceStatus === "listening"
                   ? "Listening..."
                   : voiceStatus === "denied"
@@ -1311,7 +1311,7 @@ export function SearchOverlay({
                       ? "Voice search not available"
                       : "Tap microphone to speak"}
               </h3>
-              <p className="text-sm text-white/60">
+              <p className="text-sm text-muted-foreground">
                 {voiceTranscript
                   ? `"${voiceTranscript}"`
                   : voiceStatus === "listening"
@@ -1324,7 +1324,7 @@ export function SearchOverlay({
           <button
             type="button"
             onClick={voiceStatus === "listening" ? stopVoiceSearch : startVoiceSearch}
-            className="rounded-full bg-white/10 px-6 py-2.5 text-sm font-semibold text-white hover:bg-white/15"
+            className="rounded-full bg-card border border-border/60 px-6 py-2.5 text-sm font-semibold text-foreground hover:bg-muted touch-manipulation"
           >
             {voiceStatus === "listening" ? "Cancel" : "Try Again"}
           </button>
@@ -1341,7 +1341,7 @@ export function SearchOverlay({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.18, ease: "easeOut" }}
-          className="fixed inset-0 z-[80] flex flex-col items-center justify-between bg-black/95 p-6 backdrop-blur-2xl"
+          className="fixed inset-0 z-[80] flex flex-col items-center justify-between bg-background/95 p-6 pt-[max(env(safe-area-inset-top,0px),24px)] pb-[max(env(safe-area-inset-bottom,0px),24px)] backdrop-blur-2xl"
           role="dialog"
           aria-label="Sound Search"
         >
@@ -1349,7 +1349,7 @@ export function SearchOverlay({
             <button
               type="button"
               onClick={() => setIsSoundModalOpen(false)}
-              className="flex size-10 items-center justify-center rounded-full text-white/70 hover:bg-white/10 hover:text-white"
+              className="flex size-10 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground touch-manipulation"
               aria-label="Close sound search"
             >
               <CloseIcon size={24} />
@@ -1367,8 +1367,8 @@ export function SearchOverlay({
             </div>
 
             <div className="flex flex-col gap-2">
-              <h3 className="text-xl font-bold text-white">Listening for music...</h3>
-              <p className="text-sm text-white/60">
+              <h3 className="text-xl font-bold text-foreground">Listening for music...</h3>
+              <p className="text-sm text-muted-foreground">
                 Hum, whistle, or play a song near your microphone to find it
               </p>
             </div>
@@ -1377,7 +1377,7 @@ export function SearchOverlay({
           <button
             type="button"
             onClick={() => setIsSoundModalOpen(false)}
-            className="rounded-full bg-white/10 px-6 py-2.5 text-sm font-semibold text-white hover:bg-white/15"
+            className="rounded-full bg-card border border-border/60 px-6 py-2.5 text-sm font-semibold text-foreground hover:bg-muted touch-manipulation"
           >
             Cancel
           </button>

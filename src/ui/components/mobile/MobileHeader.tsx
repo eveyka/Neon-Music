@@ -44,13 +44,25 @@ function MobileHeaderInner({
     }
   };
 
+  const handleLogoClick = () => {
+    const scrollRoot = document.querySelector("[data-page-scroll-root]");
+    if (scrollRoot) {
+      scrollRoot.scrollTo({ top: 0, behavior: "smooth" });
+    } else {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  };
+
   return (
     <header className="sticky top-0 z-20 w-full flex h-12 items-center justify-between gap-2 bg-background px-2 py-1 transition-colors overflow-hidden">
       {/* Brand Identity */}
-      <motion.div
+      <motion.button
+        type="button"
+        onClick={handleLogoClick}
         whileTap={{ scale: 0.95 }}
         transition={{ type: "spring", stiffness: 400, damping: 25 }}
-        className="flex items-center gap-2 cursor-pointer select-none shrink-0"
+        className="flex min-h-10 items-center gap-2 cursor-pointer select-none shrink-0 bg-transparent border-0 p-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-xl"
+        aria-label="Scroll to top"
       >
         <img
           src={appIcon}
@@ -66,10 +78,10 @@ function MobileHeaderInner({
             Music
           </span>
         </div>
-      </motion.div>
+      </motion.button>
 
       {/* Right Actions: Refresh, Search & Profile */}
-      <div className="flex items-center gap-1.5 shrink-0">
+      <div className="flex items-center gap-1 shrink-0">
         {onRefresh && (
           <motion.button
             type="button"
@@ -77,7 +89,7 @@ function MobileHeaderInner({
             disabled={isRefreshing}
             whileTap={{ scale: 0.85 }}
             transition={{ type: "spring", stiffness: 500, damping: 20 }}
-            className="flex size-9 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-card hover:text-foreground disabled:opacity-50"
+            className="flex size-10 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-card hover:text-foreground disabled:opacity-50"
             aria-label="Refresh recommendations"
             title="Refresh recommendations"
           >
@@ -93,7 +105,7 @@ function MobileHeaderInner({
           onClick={onOpenSearch}
           whileTap={{ scale: 0.85 }}
           transition={{ type: "spring", stiffness: 500, damping: 20 }}
-          className="flex size-9 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-card hover:text-foreground"
+          className="flex size-10 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-card hover:text-foreground"
           aria-label="Search"
         >
           <SearchIcon size={20} />
@@ -105,14 +117,16 @@ function MobileHeaderInner({
             onClick={onOpenSettings}
             whileTap={{ scale: 0.88 }}
             transition={{ type: "spring", stiffness: 500, damping: 20 }}
-            className="group relative flex size-7.5 shrink-0 items-center justify-center rounded-full ring-1.5 ring-white/20 transition-transform hover:ring-primary"
+            className="group relative flex size-10 shrink-0 items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             aria-label="Account profile"
           >
-            <AccountAvatar
-              artworkUrl={account?.artworkUrl}
-              className="size-7"
-              iconSize={16}
-            />
+            <span className="flex size-7.5 items-center justify-center rounded-full ring-1.5 ring-border transition-colors group-hover:ring-primary">
+              <AccountAvatar
+                artworkUrl={account?.artworkUrl}
+                className="size-7"
+                iconSize={16}
+              />
+            </span>
           </motion.button>
         ) : isConnecting ? (
           <div className="relative flex h-7.5 items-center gap-1.5 rounded-full border border-red-500/30 bg-gradient-to-r from-red-500/15 to-red-500/5 px-2.5 shadow-xs shrink-0 select-none overflow-hidden">

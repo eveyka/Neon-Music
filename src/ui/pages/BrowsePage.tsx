@@ -97,7 +97,7 @@ export function BrowsePage({
   }
 
   return (
-    <div className="flex flex-col gap-6 pb-40 md:pb-8">
+    <div className="flex flex-col gap-6 pb-6 md:pb-8">
       <header className="flex flex-col gap-3">
         <div className="flex items-center gap-2">
           {drillDown.length > 0 && (

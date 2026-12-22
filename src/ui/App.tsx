@@ -2618,6 +2618,7 @@ export default function App() {
                 onOpenAlbum={handleNavigateAlbum}
                 onOpenArtist={handleOpenArtist}
                 onOpenPlaylist={handleNavigatePlaylist}
+                onBack={canNavigateBack ? handleNavigateBack : undefined}
               />
             )}
             {activeTab?.view === "search" && (

@@ -493,7 +493,7 @@ const SleepTimerSheet = memo(function SleepTimerSheet({
             animate={{ y: 0 }}
             exit={{ y: "100%" }}
             transition={{ type: "spring", damping: 28, stiffness: 320 }}
-            className="relative z-10 flex flex-col rounded-t-3xl bg-[#1c1c1e] border-t border-white/10 px-5 pt-4 pb-8 shadow-2xl"
+            className="relative z-10 flex flex-col rounded-t-3xl bg-[#1c1c1e] border-t border-white/10 px-5 pt-4 pb-[max(env(safe-area-inset-bottom,0px),16px)] shadow-2xl"
           >
             <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-white/30" />
 
@@ -635,7 +635,7 @@ const AudioSettingsSheet = memo(function AudioSettingsSheet({
             onTouchMove={stopTouch}
             onTouchEnd={stopTouch}
             onTouchCancel={stopTouch}
-            className="relative z-10 flex flex-col rounded-t-3xl bg-[#1c1c1e] border-t border-white/10 px-5 pt-4 pb-8 shadow-2xl max-h-[84vh] overflow-y-auto overscroll-contain"
+            className="relative z-10 flex flex-col rounded-t-3xl bg-[#1c1c1e] border-t border-white/10 px-5 pt-4 pb-[max(env(safe-area-inset-bottom,0px),16px)] shadow-2xl max-h-[84vh] overflow-y-auto overscroll-contain"
           >
             <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-white/30" />
 
@@ -1033,7 +1033,7 @@ function MobileNowPlayingModalBody({
   const getSheetTransform = useCallback((state: QueueSheetState) => {
     if (state === "full") return "translate3d(0, 0%, 0)";
     if (state === "half") return "translate3d(0, 48%, 0)";
-    return "translate3d(0, calc(100% - 44px), 0)";
+    return "translate3d(0, calc(100% - (44px + max(env(safe-area-inset-bottom, 0px), 16px))), 0)";
   }, []);
 
   const navigateArtist = useArtistNavigation();
@@ -2618,7 +2618,7 @@ function MobileNowPlayingModalBody({
             <header
               onTouchStart={handleHeaderTouchStart}
               onTouchEnd={handleHeaderTouchEnd}
-              className="relative flex items-center justify-between px-3 pt-9 pb-2 z-20 transition-colors duration-200"
+              className="relative flex items-center justify-between px-3 pt-[max(env(safe-area-inset-top,0px),12px)] pb-2 z-20 transition-colors duration-200"
             >
               {/* Minimize button (Sleek modern chevron capsule) */}
               <button
@@ -2703,7 +2703,11 @@ function MobileNowPlayingModalBody({
               onTouchEnd={handleMainPlayerTouchEnd}
               className={cn(
                 "flex flex-1 flex-col overflow-hidden z-10",
-                queueSheetState === "half" ? "pb-[52vh]" : audioMode === "lyrics" ? "pb-2" : "pb-16",
+                queueSheetState === "half"
+                  ? "pb-[52vh]"
+                  : audioMode === "lyrics"
+                    ? "pb-2"
+                    : "pb-[calc(4rem+max(env(safe-area-inset-bottom,0px),16px))]",
               )}
             >
               {/* ── SONG / VIDEO MODE VIEW ── */}
@@ -3675,7 +3679,7 @@ function MobileNowPlayingModalBody({
 
                 {/* Compact Seekbar & Controls under Lyrics */}
                 <div
-                  className="flex flex-col gap-2 pt-2 border-t border-white/10 bg-[#080808] -mx-6 px-6 pb-2"
+                  className="flex flex-col gap-2 pt-2 border-t border-white/10 bg-[#080808] -mx-6 px-6 pb-[max(env(safe-area-inset-bottom,0px),16px)]"
                 >
                   <div className="w-full">
                     <SeekBar layout="stacked" />
@@ -3752,7 +3756,12 @@ function MobileNowPlayingModalBody({
                   setQueueSheetState("half");
                 }
               }}
-              className="flex shrink-0 flex-col pt-2 pb-2 px-4 cursor-pointer select-none pointer-events-auto"
+              className={cn(
+                "flex shrink-0 flex-col px-4 cursor-pointer select-none pointer-events-auto",
+                queueSheetState === "full"
+                  ? "pt-[max(env(safe-area-inset-top,0px),12px)] pb-2"
+                  : "pt-2 pb-2",
+              )}
             >
               {/* STAGE 2: STICKY MINI PLAYER BAR */}
               {queueSheetState === "full" && (
@@ -3799,7 +3808,7 @@ function MobileNowPlayingModalBody({
 
               {/* "Playing from [Source]" Peek / Header */}
               {queueSheetState === "collapsed" ? (
-                <div className="text-center pb-1">
+                <div className="text-center pb-[max(env(safe-area-inset-bottom,0px),16px)]">
                   <span className="truncate text-xs font-semibold text-white/80">
                     Playing from <span className="text-white">{playingFromTitle}</span>
                   </span>
@@ -3858,7 +3867,7 @@ function MobileNowPlayingModalBody({
                 ref={queueScrollContainerRef}
                 onTouchStart={handleQueueListTouchStart}
                 onTouchEnd={handleQueueListTouchEnd}
-                className="flex-1 overflow-y-auto overscroll-contain px-3 pb-20 touch-pan-y"
+                className="flex-1 overflow-y-auto overscroll-contain px-3 pb-[calc(env(safe-area-inset-bottom,0px)+2rem)] touch-pan-y"
               >
                 {upcomingTracks.length === 0 ? (
                   isLoading || queue.length <= 1 ? (
