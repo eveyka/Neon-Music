@@ -26,7 +26,7 @@ import { usePlaylistContextMenu } from "./PlaylistContextMenu";
 import { useIsMobile } from "../hooks/useIsMobile";
 
 const RECENT_SEARCHES_KEY = "yt-music-dock:recent-searches-v2";
-const MAX_RECENT_SEARCHES = 20;
+const MAX_RECENT_SEARCHES = 12;
 const HISTORY_SYNC_COOLDOWN_MS = 2 * 60 * 1000;
 let lastHistorySyncAt = 0;
 
@@ -156,6 +156,7 @@ function loadStoredRecentSearches(): RecentSearchEntry[] {
 interface SearchOverlayProps {
   isOpen: boolean;
   activeTabId: string;
+  initialQuery?: string;
   searchController: SearchController;
   albums: Album[];
   playlists: Playlist[];
@@ -173,6 +174,7 @@ interface SearchOverlayProps {
 export function SearchOverlay({
   isOpen,
   activeTabId,
+  initialQuery = "",
   searchController,
   albums,
   playlists,
@@ -190,7 +192,8 @@ export function SearchOverlay({
   const { openTrackMenu } = useTrackContextMenu();
   const { openPlaylistMenu, openAlbumMenu } = usePlaylistContextMenu();
   const inputRef = useRef<HTMLInputElement>(null);
-  const requestIdRef = useRef(0);
+  const suggestionsReqIdRef = useRef(0);
+  const searchReqIdRef = useRef(0);
   const modifiersRef = useRef({ primary: false, shift: false });
   const recognitionRef = useRef<any>(null);
   const instantSearchCacheRef = useRef<Map<string, { results: SearchResults; suggestions: string[] }>>(new Map());
@@ -259,14 +262,32 @@ export function SearchOverlay({
 
   useEffect(() => {
     if (isOpen) {
-      setQuery("");
-      setSearchResults({ artists: [], tracks: [], albums: [], playlists: [] });
-      setSuggestions([]);
-      requestAnimationFrame(() => inputRef.current?.focus());
+      const nextInitial = initialQuery.trim();
+      if (nextInitial.length > 0) {
+        setQuery(initialQuery);
+        requestAnimationFrame(() => {
+          const el = inputRef.current;
+          if (el) {
+            el.focus();
+            const len = el.value.length;
+            try {
+              el.setSelectionRange(len, len);
+            } catch {
+              // Some input types ignore setSelectionRange
+            }
+          }
+        });
+      } else {
+        setQuery("");
+        setSearchResults({ artists: [], tracks: [], albums: [], playlists: [] });
+        setSuggestions([]);
+        requestAnimationFrame(() => inputRef.current?.focus());
+      }
       return;
     }
 
-    requestIdRef.current += 1;
+    suggestionsReqIdRef.current += 1;
+    searchReqIdRef.current += 1;
     if (recognitionRef.current) {
       try {
         recognitionRef.current.stop?.();
@@ -277,7 +298,7 @@ export function SearchOverlay({
     }
     setIsVoiceModalOpen(false);
     setVoiceStatus("idle");
-  }, [activeTabId, isOpen]);
+  }, [activeTabId, isOpen, initialQuery]);
 
   useEffect(() => () => {
     if (recognitionRef.current) {
@@ -316,12 +337,55 @@ export function SearchOverlay({
     };
   }, [isOpen]);
 
+  // Tier 1: Autocomplete Suggestions (150ms debounce, allowed at length >= 1)
   useEffect(() => {
     const trimmed = query.trim();
     if (!isOpen || trimmed.length < 1) {
-      requestIdRef.current += 1;
-      setSearchResults({ artists: [], tracks: [], albums: [], playlists: [] });
+      suggestionsReqIdRef.current += 1;
       setSuggestions([]);
+      return;
+    }
+
+    const cacheKey = trimmed.toLowerCase();
+    const cached = instantSearchCacheRef.current.get(cacheKey);
+    if (cached && cached.suggestions.length > 0) {
+      setSuggestions(cached.suggestions);
+    }
+
+    const reqId = ++suggestionsReqIdRef.current;
+    const timeoutId = window.setTimeout(() => {
+      const updateSuggestions = (nextSuggestions: string[]) => {
+        if (reqId !== suggestionsReqIdRef.current) return;
+        setSuggestions(nextSuggestions);
+        const existing = instantSearchCacheRef.current.get(cacheKey);
+        instantSearchCacheRef.current.set(cacheKey, {
+          results: existing?.results ?? { artists: [], tracks: [], albums: [], playlists: [] },
+          suggestions: nextSuggestions,
+        });
+      };
+
+      void searchController
+        .getSearchSuggestions(trimmed, updateSuggestions)
+        .then((finalSuggestions) => {
+          if (reqId !== suggestionsReqIdRef.current) return;
+          updateSuggestions(finalSuggestions);
+        })
+        .catch(() => {
+          // Best effort suggestions
+        });
+    }, 150);
+
+    return () => window.clearTimeout(timeoutId);
+  }, [isOpen, query, searchController]);
+
+  // Tier 2: Full mixed search preview (250ms debounce, only fire at length >= 2)
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (!isOpen || trimmed.length < 2) {
+      searchReqIdRef.current += 1;
+      if (trimmed.length === 0) {
+        setSearchResults({ artists: [], tracks: [], albums: [], playlists: [] });
+      }
       setIsLoading(false);
       return;
     }
@@ -341,65 +405,43 @@ export function SearchOverlay({
 
     const cacheKey = trimmed.toLowerCase();
     const cached = instantSearchCacheRef.current.get(cacheKey);
-    if (cached) {
+    if (cached && (cached.results.tracks.length > 0 || cached.results.artists.length > 0)) {
       instantSearchCacheRef.current.delete(cacheKey);
       instantSearchCacheRef.current.set(cacheKey, cached);
       setSearchResults(cached.results);
-      setSuggestions(cached.suggestions);
+      setIsLoading(false);
+    } else {
+      setIsLoading(true);
     }
 
-    const requestId = ++requestIdRef.current;
-    if (!cached) setIsLoading(true);
-
+    const reqId = ++searchReqIdRef.current;
     const timeoutId = window.setTimeout(() => {
       const updatePreview = (results: SearchResults) => {
-        if (requestId === requestIdRef.current) {
-          setSearchResults(results);
-          setInstantCache(cacheKey, {
-            results,
-            suggestions: instantSearchCacheRef.current.get(cacheKey)?.suggestions ?? [],
-          });
-        }
+        if (reqId !== searchReqIdRef.current) return;
+        setSearchResults(results);
+        setInstantCache(cacheKey, {
+          results,
+          suggestions: instantSearchCacheRef.current.get(cacheKey)?.suggestions ?? [],
+        });
       };
-      const updateSuggestions = (nextSuggestions: string[]) => {
-        if (requestId === requestIdRef.current) {
-          setSuggestions(nextSuggestions);
-          setInstantCache(cacheKey, {
-            results: instantSearchCacheRef.current.get(cacheKey)?.results ?? {
-              artists: [],
-              tracks: [],
-              albums: [],
-              playlists: [],
-            },
-            suggestions: nextSuggestions,
-          });
-        }
-      };
-      void Promise.allSettled([
-        searchController.search(trimmed, updatePreview),
-        searchController.getSearchSuggestions(trimmed, updateSuggestions),
-      ])
-        .then(([resultsResult, suggestionsResult]) => {
-          if (requestId !== requestIdRef.current) return;
-          const finalResults =
-            resultsResult.status === "fulfilled"
-              ? resultsResult.value
-              : { artists: [], tracks: [], albums: [], playlists: [] };
-          const finalSuggestions =
-            suggestionsResult.status === "fulfilled"
-              ? suggestionsResult.value
-              : [];
+
+      void searchController
+        .search(trimmed, updatePreview)
+        .then((finalResults) => {
+          if (reqId !== searchReqIdRef.current) return;
           setSearchResults(finalResults);
-          setSuggestions(finalSuggestions);
           setInstantCache(cacheKey, {
             results: finalResults,
-            suggestions: finalSuggestions,
+            suggestions: instantSearchCacheRef.current.get(cacheKey)?.suggestions ?? [],
           });
         })
+        .catch(() => {
+          // Keep any prior preview results cleanly
+        })
         .finally(() => {
-          if (requestId === requestIdRef.current) setIsLoading(false);
+          if (reqId === searchReqIdRef.current) setIsLoading(false);
         });
-    }, 80);
+    }, 250);
 
     return () => window.clearTimeout(timeoutId);
   }, [isOpen, query, searchController]);
@@ -501,6 +543,10 @@ export function SearchOverlay({
     );
   };
 
+  const removeRecentSearch = (id: string) => {
+    updateRecentSearches((current) => current.filter((item) => item.id !== id));
+  };
+
   const clearAllRecentSearches = () => {
     updateRecentSearches(() => []);
   };
@@ -593,51 +639,59 @@ export function SearchOverlay({
   };
 
   // Preview computations
+  const normalizedPreviewQuery = normalizeSearchText(query);
   const libraryPreview = (() => {
-    const normalizedQuery = query.trim().toLocaleLowerCase();
-    if (normalizedQuery.length < 2) return null;
+    if (normalizedPreviewQuery.length < 2) return null;
 
-    const matchTitle = <T extends Album | Playlist>(items: T[]) => {
-      const matches = items.filter((item) =>
-        item.title.toLocaleLowerCase().includes(normalizedQuery),
-      );
-      return (
-        matches.find((item) => item.title.toLocaleLowerCase() === normalizedQuery) ??
-        matches[0] ??
-        null
-      );
-    };
+    const findExact = <T extends Album | Playlist>(items: T[]) =>
+      items.find(
+        (item) =>
+          normalizeSearchText(item.title) === normalizedPreviewQuery ||
+          (normalizeSearchKey(item.title) !== "" &&
+            normalizeSearchKey(item.title) === normalizeSearchKey(normalizedPreviewQuery)),
+      ) ?? null;
 
-    const playlist = matchTitle(playlists);
+    const playlist = findExact(playlists);
     if (playlist) return { type: "playlist" as const, value: playlist };
 
-    const album = matchTitle(albums);
+    const album = findExact(albums);
     if (album) return { type: "album" as const, value: album };
 
     return null;
   })();
 
   const remotePreview = (() => {
-    const normalizedQuery = normalizeSearchText(query);
+    // Respect official backend Top Result card when present.
+    if (searchResults.topResult) {
+      const tr = searchResults.topResult;
+      if (tr.kind === "track") return { type: "track" as const, value: tr.item };
+      if (tr.kind === "artist") return { type: "artist" as const, value: tr.item };
+      if (tr.kind === "album") return { type: "album" as const, value: tr.item };
+      if (tr.kind === "playlist") return { type: "playlist" as const, value: tr.item };
+    }
+
     const rankedArtist = searchResults.artists
       .map((artist) => ({
         artist,
-        score: searchMatchScore(artist.name, normalizedQuery),
+        score: searchMatchScore(artist.name, normalizedPreviewQuery),
       }))
       .filter((candidate) => candidate.score > 0)
       .sort((left, right) => right.score - left.score)[0];
     const rankedTrack = searchResults.tracks
       .map((track) => ({
         track,
-        score: searchMatchScore(track.title, normalizedQuery),
+        score: searchMatchScore(track.title, normalizedPreviewQuery),
       }))
       .filter((candidate) => candidate.score > 0)
       .sort((left, right) => right.score - left.score)[0];
 
-    if (rankedArtist && (!rankedTrack || rankedArtist.score >= rankedTrack.score)) {
+    // Prefer Song/Track on ties or when track title matches at least as strongly as artist name.
+    if (rankedTrack && (!rankedArtist || rankedTrack.score >= rankedArtist.score)) {
+      return { type: "track" as const, value: rankedTrack.track };
+    }
+    if (rankedArtist) {
       return { type: "artist" as const, value: rankedArtist.artist };
     }
-    if (rankedTrack) return { type: "track" as const, value: rankedTrack.track };
     if (searchResults.tracks[0]) {
       return { type: "track" as const, value: searchResults.tracks[0] };
     }
@@ -653,12 +707,24 @@ export function SearchOverlay({
     return null;
   })();
 
-  const normalizedPreviewQuery = normalizeSearchText(query);
-  const preview =
-    remotePreview?.type === "artist" &&
-    normalizeSearchText(remotePreview.value.name) === normalizedPreviewQuery
-      ? remotePreview
-      : libraryPreview ?? remotePreview;
+  // Only allow an exact local library item to override the remote YouTube Top Result.
+  const preview = libraryPreview ?? remotePreview;
+
+  const didYouMeanSuggestion = (() => {
+    if (isLoading || normalizedPreviewQuery.length < 2 || suggestions.length === 0) return null;
+    const topSuggestion = suggestions[0]?.trim();
+    if (!topSuggestion || normalizeSearchText(topSuggestion) === normalizedPreviewQuery) {
+      return null;
+    }
+    const topTrackScore = searchResults.tracks[0]
+      ? searchMatchScore(searchResults.tracks[0].title, normalizedPreviewQuery)
+      : 0;
+    const topArtistScore = searchResults.artists[0]
+      ? searchMatchScore(searchResults.artists[0].name, normalizedPreviewQuery)
+      : 0;
+    const bestScore = Math.max(topTrackScore, topArtistScore);
+    return bestScore < 3 ? topSuggestion : null;
+  })();
 
   const openPreview = () => {
     if (!preview) return;
@@ -808,47 +874,26 @@ export function SearchOverlay({
         {/* ────────────── Search Screen Body ────────────── */}
         <div className="flex-1 overflow-y-auto overscroll-contain px-4 py-2 pb-[calc(10rem+env(safe-area-inset-bottom,0px))] md:pb-16 no-scrollbar">
           {query.trim().length >= 1 ? (
-            /* ────────────── ACTIVE QUERY: AUTOCOMPLETE & PREVIEWS ────────────── */
+            /* ────────────── ACTIVE QUERY: TOP RESULT, SUGGESTIONS & PREVIEWS ────────────── */
             <div className="flex flex-col gap-5 pt-1">
-              {/* Autocomplete Suggestions with ↗ arrow to fill */}
-              {suggestions.length > 0 && (
-                <section className="flex flex-col gap-1.5">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-white/50 px-1">
-                    Suggestions
+              {/* Did You Mean prompt when exact/strong matches are absent */}
+              {didYouMeanSuggestion && (
+                <button
+                  type="button"
+                  onClick={() => submitQuery(didYouMeanSuggestion, false)}
+                  className="flex items-center gap-2 rounded-xl bg-white/[0.06] border border-white/10 px-3.5 py-2 text-left text-xs text-white/75 hover:bg-white/[0.10] active:scale-[0.99] transition-[transform,background-color]"
+                >
+                  <span>Did you mean:</span>
+                  <span className="font-bold text-primary underline underline-offset-2">
+                    {didYouMeanSuggestion}
                   </span>
-                  <div className="flex flex-col divide-y divide-white/5 rounded-2xl bg-[#141416] border border-white/10 overflow-hidden">
-                    {suggestions.map((suggestion) => (
-                      <div
-                        key={suggestion}
-                        className="flex items-center justify-between gap-2 py-2 px-3 hover:bg-white/5 transition-colors"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => submitQuery(suggestion, false)}
-                          className="flex flex-1 min-w-0 items-center gap-3 text-left focus:outline-none"
-                        >
-                          <SearchIcon size={16} className="shrink-0 text-white/50" />
-                          <span className="truncate text-sm font-medium text-white">
-                            {suggestion}
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleFillQuery(suggestion)}
-                          className="flex size-8 shrink-0 items-center justify-center rounded-full text-white/50 hover:text-white hover:bg-white/5 active:scale-90"
-                          aria-label={`Insert ${suggestion}`}
-                        >
-                          <ArrowUpLeftIcon size={17} />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                </section>
+                  <span>?</span>
+                </button>
               )}
 
-              {/* Top Result Preview Card */}
+              {/* Top Result Preview Card (placed above Suggestions so it stays visible above mobile keyboard) */}
               {preview && (
-                <section className="flex flex-col gap-1.5 pt-1">
+                <section className="flex flex-col gap-1.5">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-white/50 px-1">
                     Top Result
                   </span>
@@ -904,6 +949,42 @@ export function SearchOverlay({
                       <PlayActiveIcon size={16} />
                     </div>
                   </button>
+                </section>
+              )}
+
+              {/* Autocomplete Suggestions with ↗ arrow to fill */}
+              {suggestions.length > 0 && (
+                <section className="flex flex-col gap-1.5">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-white/50 px-1">
+                    Suggestions
+                  </span>
+                  <div className="flex flex-col divide-y divide-white/5 rounded-2xl bg-[#141416] border border-white/10 overflow-hidden">
+                    {suggestions.map((suggestion) => (
+                      <div
+                        key={suggestion}
+                        className="flex items-center justify-between gap-2 py-2 px-3 hover:bg-white/5 transition-colors"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => submitQuery(suggestion, false)}
+                          className="flex flex-1 min-w-0 items-center gap-3 text-left focus:outline-none"
+                        >
+                          <SearchIcon size={16} className="shrink-0 text-white/50" />
+                          <span className="truncate text-sm font-medium text-white">
+                            {suggestion}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleFillQuery(suggestion)}
+                          className="flex size-8 shrink-0 items-center justify-center rounded-full text-white/50 hover:text-white hover:bg-white/5 active:scale-90"
+                          aria-label={`Insert ${suggestion}`}
+                        >
+                          <ArrowUpLeftIcon size={17} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
                 </section>
               )}
 
@@ -1070,7 +1151,7 @@ export function SearchOverlay({
                       onClick={clearAllRecentSearches}
                       className="text-xs font-medium text-white/45 hover:text-white transition-colors active:scale-95"
                     >
-                      Clear
+                      Clear all
                     </button>
                   </div>
 
@@ -1118,32 +1199,29 @@ export function SearchOverlay({
                     </div>
                   )}
 
-                  {/* Recent Search Queries List */}
+                  {/* Recent Search Queries Chips with individual delete */}
                   {searchedQueries.length > 0 && (
-                    <div className="flex flex-col">
-                      {searchedQueries.slice(0, 8).map((item) => (
+                    <div className="flex flex-wrap gap-2">
+                      {searchedQueries.slice(0, MAX_RECENT_SEARCHES).map((item) => (
                         <div
                           key={item.id}
-                          className="flex items-center justify-between gap-3 py-2.5 transition-colors hover:bg-white/[0.04] rounded-lg"
+                          className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.08] border border-white/10 pl-3 pr-1.5 py-1.5 text-xs font-medium text-white hover:bg-white/[0.12] transition-colors"
                         >
                           <button
                             type="button"
                             onClick={() => submitQuery(item.query, false)}
-                            className="flex flex-1 min-w-0 items-center gap-4 text-left focus:outline-none"
+                            className="inline-flex items-center gap-1.5 truncate max-w-[180px] text-left focus:outline-none"
                           >
-                            <HistoryIcon size={22} className="shrink-0 text-white/85" />
-                            <span className="truncate text-[15px] font-normal text-white">
-                              {item.query}
-                            </span>
+                            <HistoryIcon size={14} className="shrink-0 text-white/60" />
+                            <span className="truncate">{item.query}</span>
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleFillQuery(item.query)}
-                            className="flex size-8 shrink-0 items-center justify-center rounded-full text-white/80 hover:text-white hover:bg-white/10 active:scale-90"
-                            aria-label={`Insert ${item.query}`}
-                            title="Insert query"
+                            onClick={() => removeRecentSearch(item.id)}
+                            className="flex size-5 shrink-0 items-center justify-center rounded-full text-white/50 hover:text-white hover:bg-white/15 active:scale-90"
+                            aria-label={`Remove ${item.query} from recent searches`}
                           >
-                            <ArrowUpLeftIcon size={20} />
+                            <CloseIcon size={13} />
                           </button>
                         </div>
                       ))}

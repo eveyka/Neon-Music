@@ -3,6 +3,10 @@ import { shuffleTracks } from "../../player/shuffleTracks";
 import { cn } from "@/lib/utils";
 import {
   AlbumActiveIcon,
+  CloseIcon,
+  HeartActiveIcon,
+  HeartIcon,
+  ListIcon,
   MusicNoteActiveIcon,
   PlayActiveIcon,
   PlaylistActiveIcon,
@@ -17,12 +21,15 @@ import type {
   Playlist,
   SearchCategory,
   SearchResults,
+  SearchTopResult,
   Track,
 } from "../../datasource/types";
 import {
   libraryController,
+  useTrackLiked,
   type PlayerControllerActions,
 } from "../../player/playerStore";
+import { triggerLightHaptic } from "../utils/haptics";
 import { useNowPlaying } from "../hooks/useNowPlaying";
 import { AlbumCard } from "../components/AlbumCard";
 import { ArtistLinks } from "../components/ArtistLinks";
@@ -39,16 +46,17 @@ type SelectableItem =
   | { kind: "album"; album: Album }
   | { kind: "playlist"; playlist: Playlist };
 
-type SearchScope = "all" | "songs" | "artists" | "albums" | "playlists";
+type SearchScope = "all" | "songs" | "videos" | "artists" | "albums" | "playlists";
 
 const SCOPES: Array<{
   value: SearchScope;
   label: string;
-  field: keyof SearchResults;
+  field: keyof Pick<SearchResults, "artists" | "tracks" | "albums" | "playlists">;
   category?: SearchCategory;
 }> = [
   { value: "all", label: "All", field: "tracks" },
   { value: "songs", label: "Songs", field: "tracks", category: "song" },
+  { value: "videos", label: "Videos", field: "tracks", category: "video" },
   { value: "artists", label: "Artists", field: "artists", category: "artist" },
   { value: "albums", label: "Albums", field: "albums", category: "album" },
   { value: "playlists", label: "Playlists", field: "playlists", category: "playlist" },
@@ -56,15 +64,65 @@ const SCOPES: Array<{
 
 const EMPTY_RESULTS: SearchResults = { artists: [], tracks: [], albums: [], playlists: [] };
 
-function buildFlatItems(results: SearchResults): SelectableItem[] {
+function selectableKey(item: SelectableItem): string {
+  if (item.kind === "track") return `track:${item.track.id}`;
+  if (item.kind === "artist") return `artist:${item.artist.id}`;
+  if (item.kind === "album") return `album:${item.album.id}`;
+  return `playlist:${item.playlist.id}`;
+}
+
+function topResultToSelectable(top: SearchTopResult): SelectableItem {
+  if (top.kind === "track") return { kind: "track", track: top.item };
+  if (top.kind === "artist") return { kind: "artist", artist: top.item };
+  if (top.kind === "album") return { kind: "album", album: top.item };
+  return { kind: "playlist", playlist: top.item };
+}
+
+function buildFlatItems(
+  hero: SearchTopResult | null,
+  visibleTracks: Track[],
+  artists: Artist[],
+  albums: Album[],
+  playlists: Playlist[],
+): SelectableItem[] {
   const items: SelectableItem[] = [];
-  // Strict hierarchy: Songs first, then Artists, then Albums, then Playlists
-  for (const track of results.tracks) items.push({ kind: "track", track });
-  for (const artist of results.artists) items.push({ kind: "artist", artist });
-  for (const album of results.albums) items.push({ kind: "album", album });
-  for (const playlist of results.playlists) items.push({ kind: "playlist", playlist });
+  if (hero) items.push(topResultToSelectable(hero));
+  for (const track of visibleTracks) items.push({ kind: "track", track });
+  for (const artist of artists) items.push({ kind: "artist", artist });
+  for (const album of albums) items.push({ kind: "album", album });
+  for (const playlist of playlists) items.push({ kind: "playlist", playlist });
   return items;
 }
+
+const TopResultLikeButton = memo(function TopResultLikeButton({
+  track,
+  onToggle,
+}: {
+  track: Track;
+  onToggle: (track: Track) => void;
+}) {
+  const isLiked = useTrackLiked(track.id);
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        triggerLightHaptic();
+        onToggle(track);
+      }}
+      aria-label={isLiked ? `Unlike ${track.title}` : `Like ${track.title}`}
+      aria-pressed={isLiked}
+      className={cn(
+        "flex size-9 items-center justify-center rounded-full border transition-[transform,background-color,color] active:scale-90",
+        isLiked
+          ? "bg-primary/20 border-primary/40 text-primary"
+          : "bg-white/[0.08] border-white/15 text-white/80 hover:bg-white/[0.14] hover:text-white",
+      )}
+    >
+      {isLiked ? <HeartActiveIcon size={17} /> : <HeartIcon size={17} />}
+    </button>
+  );
+});
 
 function ArtistGridSkeleton({ count = 6 }: { count?: number }) {
   return (
@@ -102,6 +160,7 @@ export const SearchResultsPage = memo(function SearchResultsPage({
   onOpenAlbum,
   onOpenPlaylist,
   onEditSearch,
+  onClearSearch,
 }: {
   query: string;
   results: SearchResults;
@@ -112,9 +171,10 @@ export const SearchResultsPage = memo(function SearchResultsPage({
   onOpenAlbum: (album: Album) => void;
   onOpenPlaylist: (playlist: Playlist) => void;
   onEditSearch?: () => void;
+  onClearSearch?: () => void;
 }) {
   const isMobile = useIsMobile();
-  const { openTrackMenu, openPlaylistPicker } = useTrackContextMenu();
+  const { openTrackMenu, openPlaylistPicker, toggleTrackLike } = useTrackContextMenu();
   const { openPlaylistMenu, openAlbumMenu } = usePlaylistContextMenu();
   const [scope, setScope] = useState<SearchScope>("all");
 
@@ -172,7 +232,7 @@ export const SearchResultsPage = memo(function SearchResultsPage({
     const source = deepResults ?? results;
     const narrowed: SearchResults = {
       artists: scope === "artists" ? source.artists : [],
-      tracks: scope === "songs" ? source.tracks : [],
+      tracks: scope === "songs" || scope === "videos" ? source.tracks : [],
       albums: scope === "albums" ? source.albums : [],
       playlists: scope === "playlists" ? source.playlists : [],
     };
@@ -192,13 +252,27 @@ export const SearchResultsPage = memo(function SearchResultsPage({
         };
   }, [deepResults, results, scope]);
 
-  const availableScopes = useMemo(
-    () =>
-      SCOPES.filter(
-        (item) => item.value === "all" || results[item.field].length > 0,
-      ),
-    [results],
-  );
+  // Keep all category filter pills visible so users can lazily search any scope tab.
+  const availableScopes = SCOPES;
+
+  const heroResult = useMemo<SearchTopResult | null>(() => {
+    if (scope !== "all") return null;
+    if (results.topResult) return results.topResult;
+    const q = query.trim().toLowerCase();
+    const topTrack = results.tracks[0];
+    const topArtist = results.artists[0];
+    if (topTrack && topTrack.title.trim().toLowerCase() === q) {
+      return { kind: "track", item: topTrack };
+    }
+    if (topArtist && topArtist.name.trim().toLowerCase() === q) {
+      return { kind: "artist", item: topArtist };
+    }
+    if (topTrack) return { kind: "track", item: topTrack };
+    if (topArtist) return { kind: "artist", item: topArtist };
+    if (results.albums[0]) return { kind: "album", item: results.albums[0] };
+    if (results.playlists[0]) return { kind: "playlist", item: results.playlists[0] };
+    return null;
+  }, [scope, results, query]);
 
   const totalResultsCount =
     scopedResults.artists.length +
@@ -231,7 +305,37 @@ export const SearchResultsPage = memo(function SearchResultsPage({
     void playerController.playTrackById(shuffled[0].id, shuffled);
   }, [playerController, scopedResults.tracks]);
 
-  const flatItems = useMemo(() => buildFlatItems(scopedResults), [scopedResults]);
+  const visibleTracks = useMemo(() => {
+    let base = scopedResults.tracks;
+    if (scope === "all" && heroResult?.kind === "track") {
+      base = base.filter((track) => track.id !== heroResult.item.id);
+    }
+    if (scope === "all" && base.length > 6) {
+      return base.slice(0, 6);
+    }
+    return base;
+  }, [scope, scopedResults.tracks, heroResult]);
+
+  const flatItems = useMemo(
+    () =>
+      buildFlatItems(
+        heroResult,
+        visibleTracks,
+        scopedResults.artists,
+        scopedResults.albums,
+        scopedResults.playlists,
+      ),
+    [heroResult, visibleTracks, scopedResults.artists, scopedResults.albums, scopedResults.playlists],
+  );
+
+  const flatIndexMap = useMemo(() => {
+    const map = new Map<string, number>();
+    flatItems.forEach((item, idx) => {
+      const key = selectableKey(item);
+      if (!map.has(key)) map.set(key, idx);
+    });
+    return map;
+  }, [flatItems]);
 
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [isKeyboardNav, setIsKeyboardNav] = useState(false);
@@ -239,7 +343,7 @@ export const SearchResultsPage = memo(function SearchResultsPage({
   useEffect(() => {
     setSelectedIndex(0);
     setIsKeyboardNav(false);
-  }, [results]);
+  }, [results, scope]);
 
   const selectedIndexRef = useRef(selectedIndex);
   selectedIndexRef.current = selectedIndex;
@@ -347,35 +451,43 @@ export const SearchResultsPage = memo(function SearchResultsPage({
     [isKeyboardNav, selectedIndex],
   );
 
-  const visibleTracks = useMemo(() => {
-    if (scope === "all" && scopedResults.tracks.length > 6) {
-      return scopedResults.tracks.slice(0, 6);
-    }
-    return scopedResults.tracks;
-  }, [scope, scopedResults.tracks]);
-
   return (
     <div className="flex flex-col gap-4 sm:gap-5 pb-44 md:pb-16 px-0.5 sm:px-4">
       {/* ── Compact YouTube Music Search Header & Scope Chips ── */}
       <header className="flex flex-col gap-2.5 pt-0.5">
         <div className="flex items-center gap-2">
           {onEditSearch ? (
-            <button
-              type="button"
-              onClick={onEditSearch}
-              className="flex flex-1 min-w-0 items-center gap-2.5 rounded-full bg-white/[0.08] hover:bg-white/[0.12] active:bg-white/[0.15] border border-white/[0.10] h-10 px-3.5 text-left transition-colors"
-              aria-label="Edit search query"
-            >
-              <SearchIcon size={16} className="shrink-0 text-muted-foreground" />
-              <span className="truncate text-sm font-medium text-foreground flex-1">
-                {query}
-              </span>
-              {!isLoading && totalResultsCount > 0 && (
-                <span className="shrink-0 text-[11px] font-semibold tabular-nums text-muted-foreground">
-                  {totalResultsCount} {totalResultsCount === 1 ? "result" : "results"}
+            <div className="flex flex-1 min-w-0 items-center gap-1 rounded-full bg-white/[0.08] hover:bg-white/[0.12] border border-white/[0.10] h-10 pl-3.5 pr-1.5 transition-colors">
+              <button
+                type="button"
+                onClick={onEditSearch}
+                className="flex flex-1 min-w-0 items-center gap-2.5 h-full text-left focus-visible:outline-none"
+                aria-label="Edit search query"
+              >
+                <SearchIcon size={16} className="shrink-0 text-muted-foreground" />
+                <span className="truncate text-sm font-medium text-foreground flex-1">
+                  {query}
                 </span>
+                {!isLoading && totalResultsCount > 0 && (
+                  <span className="shrink-0 text-[11px] font-semibold tabular-nums text-muted-foreground mr-1">
+                    {totalResultsCount} {totalResultsCount === 1 ? "result" : "results"}
+                  </span>
+                )}
+              </button>
+              {onClearSearch && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onClearSearch();
+                  }}
+                  className="flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:text-foreground hover:bg-white/10 active:scale-90 transition-colors"
+                  aria-label="Clear search query"
+                >
+                  <CloseIcon size={16} />
+                </button>
               )}
-            </button>
+            </div>
           ) : (
             <div className="flex flex-1 min-w-0 items-center justify-between gap-2 px-1">
               <h1 className="text-lg sm:text-2xl font-extrabold tracking-tight text-foreground truncate">
@@ -453,8 +565,124 @@ export const SearchResultsPage = memo(function SearchResultsPage({
         </div>
       ) : (
         <div className="flex flex-col gap-6">
-          {/* ════════════ 1. SONGS SECTION (FIRST PRIORITY) ════════════ */}
-          {scopedResults.tracks.length > 0 && (
+          {/* ════════════ 0. TOP RESULT HERO CARD (ALL SCOPE) ════════════ */}
+          {scope === "all" && heroResult && (() => {
+            const heroIdx = flatIndexMap.get(selectableKey(topResultToSelectable(heroResult))) ?? 0;
+            const isHeroTrack = heroResult.kind === "track";
+            const isHeroPlaying = isHeroTrack && heroResult.item.id === currentTrackId && isCurrentPlaying;
+            const heroTitle = heroResult.kind === "artist" ? heroResult.item.name : heroResult.item.title;
+            const heroSubtitle =
+              heroResult.kind === "artist"
+                ? heroResult.item.subscriberCount || "Artist"
+                : heroResult.kind === "playlist"
+                  ? heroResult.item.owner
+                  : heroResult.item.artist;
+            const heroTypeLabel =
+              heroResult.kind === "track"
+                ? "Song"
+                : heroResult.kind === "artist"
+                  ? "Artist"
+                  : heroResult.kind === "album"
+                    ? "Album"
+                    : "Playlist";
+
+            const handleOpenHero = () => {
+              if (heroResult.kind === "track") playTrack(heroResult.item);
+              else if (heroResult.kind === "artist") onOpenArtist(heroResult.item);
+              else if (heroResult.kind === "album") onOpenAlbum(heroResult.item);
+              else onOpenPlaylist(heroResult.item);
+            };
+
+            return (
+              <section className="flex flex-col gap-2">
+                <h2 className="text-base sm:text-lg font-bold tracking-tight text-foreground px-0.5">
+                  Top result
+                </h2>
+                <div
+                  role="button"
+                  tabIndex={0}
+                  data-selectable-index={heroIdx}
+                  onClick={handleOpenHero}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      handleOpenHero();
+                    }
+                  }}
+                  onMouseEnter={() => handleMouseEnter(heroIdx)}
+                  className={cn(
+                    "group/hero relative flex flex-col sm:flex-row sm:items-center gap-4 rounded-2xl border p-4 sm:p-5 cursor-pointer transition-[transform,background-color,border-color] active:scale-[0.99]",
+                    isHeroPlaying
+                      ? "bg-primary/[0.12] border-primary/40"
+                      : "bg-gradient-to-br from-white/[0.08] via-white/[0.04] to-transparent border-white/[0.10] hover:border-white/20",
+                    selected(heroIdx),
+                  )}
+                >
+                  <TrackArtwork
+                    artworkUrl={heroResult.item.artworkUrl}
+                    size={96}
+                    iconSize={38}
+                    loading="eager"
+                    variant={heroResult.kind === "artist" ? "artist" : "track"}
+                    className={cn(
+                      "size-20 sm:size-24 shrink-0 object-cover shadow-xl ring-1 ring-white/15",
+                      heroResult.kind === "artist" ? "rounded-full" : "rounded-xl",
+                    )}
+                  />
+                  <div className="flex min-w-0 flex-1 flex-col gap-1">
+                    <span className="inline-flex w-fit items-center rounded-full bg-primary/15 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-primary">
+                      {heroTypeLabel}
+                    </span>
+                    <strong className="truncate text-xl sm:text-2xl font-extrabold tracking-tight text-foreground">
+                      {heroTitle}
+                    </strong>
+                    <span className="truncate text-sm text-muted-foreground">
+                      {heroSubtitle}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        triggerLightHaptic();
+                        handleOpenHero();
+                      }}
+                      className="flex h-10 items-center gap-2 rounded-full bg-primary px-4 text-xs font-bold text-primary-foreground shadow-md transition-transform active:scale-95 hover:opacity-95"
+                    >
+                      <PlayActiveIcon size={15} />
+                      <span>{isHeroPlaying ? "Playing" : isHeroTrack ? "Play" : "Open"}</span>
+                    </button>
+
+                    {isHeroTrack && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            triggerLightHaptic();
+                            playerController.addToQueue(heroResult.item);
+                          }}
+                          aria-label={`Add ${heroResult.item.title} to queue`}
+                          className="flex size-9 items-center justify-center rounded-full border border-white/15 bg-white/[0.08] text-white/85 hover:bg-white/[0.15] active:scale-90 transition-[transform,background-color]"
+                        >
+                          <ListIcon size={17} />
+                        </button>
+                        <TopResultLikeButton
+                          track={heroResult.item}
+                          onToggle={(t) => void toggleTrackLike(t)}
+                        />
+                      </>
+                    )}
+                  </div>
+                </div>
+              </section>
+            );
+          })()}
+
+          {/* ════════════ 1. SONGS / VIDEOS SECTION (FIRST PRIORITY) ════════════ */}
+          {visibleTracks.length > 0 && (
             <section className="flex flex-col gap-2">
               {/* Compact Songs Header with Quick Actions */}
               <div className="flex items-center justify-between gap-2 px-0.5">
@@ -462,7 +690,9 @@ export const SearchResultsPage = memo(function SearchResultsPage({
                   <div className="flex size-6 shrink-0 items-center justify-center rounded-md bg-primary/15 text-primary">
                     <MusicNoteActiveIcon size={15} />
                   </div>
-                  <h2 className="text-base sm:text-lg font-bold tracking-tight text-foreground">Songs</h2>
+                  <h2 className="text-base sm:text-lg font-bold tracking-tight text-foreground">
+                    {scope === "videos" ? "Videos" : "Songs"}
+                  </h2>
                   <span className="rounded-full bg-white/[0.08] px-2 py-0.5 text-[11px] font-semibold tabular-nums text-muted-foreground">
                     {scopedResults.tracks.length}
                   </span>
@@ -475,7 +705,7 @@ export const SearchResultsPage = memo(function SearchResultsPage({
                       More
                     </button>
                   )}
-                  {isDeepLoading && scope === "songs" && (
+                  {isDeepLoading && (scope === "songs" || scope === "videos") && (
                     <div className="flex items-center gap-1 ml-1 text-xs font-semibold text-primary">
                       <SpinnerSteps size={13} color="currentColor" />
                       <span className="hidden sm:inline">Loading more...</span>
@@ -513,9 +743,7 @@ export const SearchResultsPage = memo(function SearchResultsPage({
                 data-onboarding="search-results"
               >
                 {visibleTracks.map((track, displayIndex) => {
-                  const index = flatItems.findIndex(
-                    (item) => item.kind === "track" && item.track.id === track.id,
-                  );
+                  const index = flatIndexMap.get(`track:${track.id}`) ?? -1;
                   const isCurrent = track.id === currentTrackId;
                   const isPlaying = isCurrent && isCurrentPlaying;
 
@@ -609,9 +837,7 @@ export const SearchResultsPage = memo(function SearchResultsPage({
                 )}
               >
                 {scopedResults.artists.map((artist) => {
-                  const index = flatItems.findIndex(
-                    (item) => item.kind === "artist" && item.artist.id === artist.id,
-                  );
+                  const index = flatIndexMap.get(`artist:${artist.id}`) ?? -1;
                   return (
                     <button
                       key={artist.id}
@@ -689,9 +915,7 @@ export const SearchResultsPage = memo(function SearchResultsPage({
                 )}
               >
                 {scopedResults.albums.map((album) => {
-                  const index = flatItems.findIndex(
-                    (item) => item.kind === "album" && item.album.id === album.id,
-                  );
+                  const index = flatIndexMap.get(`album:${album.id}`) ?? -1;
                   return (
                     <div
                       key={album.id}
@@ -755,9 +979,7 @@ export const SearchResultsPage = memo(function SearchResultsPage({
                 )}
               >
                 {scopedResults.playlists.map((playlist) => {
-                  const index = flatItems.findIndex(
-                    (item) => item.kind === "playlist" && item.playlist.id === playlist.id,
-                  );
+                  const index = flatIndexMap.get(`playlist:${playlist.id}`) ?? -1;
                   return (
                     <div
                       key={playlist.id}

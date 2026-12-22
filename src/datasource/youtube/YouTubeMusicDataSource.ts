@@ -5620,25 +5620,99 @@ export class YouTubeMusicDataSource extends DataSource {
     const shelfTracks = fromShelf(response.songs, (item) => this.toTrack(item));
     const shelfAlbums = fromShelf(response.albums, (item) => this.toAlbum(item));
     const shelfPlaylists = fromShelf(response.playlists, (item) => this.toPlaylist(item));
-    const playlists = [
+    const officialSongIds = new Set(shelfTracks.map((track) => track.id));
+
+    // Extract YouTube Music's official Top Result card (response.top_result / MusicCardShelf)
+    let topResult: SearchResults["topResult"] = undefined;
+    const rawAny = response as unknown as {
+      top_result?: unknown;
+      page?: { contents?: Array<Record<string, unknown>> };
+    };
+    const cardShelf =
+      rawAny.top_result ??
+      rawAny.page?.contents?.find(
+        (c) => c && (c.type === "MusicCardShelf" || c.constructor?.name === "MusicCardShelf"),
+      );
+    if (cardShelf && typeof cardShelf === "object") {
+      const topCandidates = this.collectMusicItems(
+        cardShelf,
+        new Set(["artist", "song", "video", "album", "playlist"]),
+      );
+      const firstTop = topCandidates[0] ?? (cardShelf as MusicItem);
+      if (firstTop.item_type === "artist") {
+        const mapped = this.toArtist(firstTop);
+        if (mapped) topResult = { kind: "artist", item: mapped };
+      } else if (firstTop.item_type === "album") {
+        const mapped = this.toAlbum(firstTop);
+        if (mapped) topResult = { kind: "album", item: mapped };
+      } else if (firstTop.item_type === "playlist") {
+        const mapped = this.toPlaylist(firstTop);
+        if (mapped) {
+          topResult = {
+            kind: "playlist",
+            item: {
+              ...mapped,
+              isSaved: libraryPlaylistIds.has(mapped.id.replace(/^VL/, "")),
+            },
+          };
+        }
+      } else if (firstTop.item_type === "song" || firstTop.item_type === "video") {
+        const mapped = this.toTrack(firstTop);
+        if (mapped) {
+          if (firstTop.item_type === "song") officialSongIds.add(mapped.id);
+          topResult = { kind: "track", item: mapped };
+        }
+      }
+    }
+
+    const rawPlaylists = [
       ...shelfPlaylists,
       ...fallbackItems
         .filter((item) => item.item_type === "playlist")
         .map((item) => this.toPlaylist(item))
         .filter((item): item is Playlist => Boolean(item)),
-    ]
-      .map((playlist) => ({
-        ...playlist,
-        isSaved: libraryPlaylistIds.has(playlist.id.replace(/^VL/, "")),
-      }));
+    ].map((playlist) => ({
+      ...playlist,
+      isSaved: libraryPlaylistIds.has(playlist.id.replace(/^VL/, "")),
+    }));
 
-    const tracks = this.uniqueById([
+    const normalizeKey = (value: string) =>
+      value.trim().toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "");
+    const normalizedQuery = normalizeKey(query);
+    const queryTokens = normalizedQuery.split(/\s+/).filter(Boolean);
+    const variantTerms = ["cover", "remix", "live", "slowed", "reverb", "instrumental", "karaoke", "8d"];
+    const queryAsksVariant = variantTerms.some((term) => normalizedQuery.includes(term));
+
+    const scoreTrack = (track: Track): number => {
+      const title = normalizeKey(track.title);
+      const artist = normalizeKey(track.artist);
+      let score = 0;
+      if (topResult?.kind === "track" && topResult.item.id === track.id) score += 1000;
+      if (title === normalizedQuery) score += 100;
+      else if (title.startsWith(normalizedQuery)) score += 65;
+      else if (title.includes(normalizedQuery)) score += 35;
+      else if (queryTokens.length > 0) {
+        const hits = queryTokens.filter((tok) => title.includes(tok) || artist.includes(tok)).length;
+        score += (hits / queryTokens.length) * 28;
+      }
+      if (officialSongIds.has(track.id)) score += 30;
+      if (!queryAsksVariant && variantTerms.some((term) => title.includes(term))) {
+        score -= 25;
+      }
+      return score;
+    };
+
+    const rawTracks = this.uniqueById([
+      ...(topResult?.kind === "track" ? [topResult.item] : []),
       ...shelfTracks,
       ...this.songOrVideoItems(fallbackItems)
         .map((item) => this.toTrack(item))
         .filter((item): item is Track => Boolean(item)),
     ]);
+    const tracks = [...rawTracks].sort((a, b) => scoreTrack(b) - scoreTrack(a));
+
     const albums = this.uniqueById([
+      ...(topResult?.kind === "album" ? [topResult.item] : []),
       ...shelfAlbums,
       ...fallbackItems
         .filter((item) => item.item_type === "album")
@@ -5647,6 +5721,7 @@ export class YouTubeMusicDataSource extends DataSource {
     ]);
 
     const artists = await this.hydrateArtistArtwork(this.uniqueById([
+      ...(topResult?.kind === "artist" ? [topResult.item] : []),
       ...shelfArtists,
       ...fromShelf(artistResponse?.artists, (item) => this.toArtist(item)),
       ...fallbackItems
@@ -5662,11 +5737,23 @@ export class YouTubeMusicDataSource extends DataSource {
       ...this.artistsFromReferences([...tracks, ...albums], query),
     ]));
 
-    const results = {
+    const playlists = this.uniqueById([
+      ...(topResult?.kind === "playlist" ? [topResult.item] : []),
+      ...rawPlaylists,
+    ]);
+
+    // Refresh topResult artist with hydrated artwork if it matches
+    if (topResult?.kind === "artist") {
+      const hydrated = artists.find((a) => a.id === topResult?.item.id);
+      if (hydrated) topResult = { kind: "artist", item: hydrated };
+    }
+
+    const results: SearchResults = {
       artists,
       tracks,
       albums,
-      playlists: this.uniqueById(playlists),
+      playlists,
+      ...(topResult ? { topResult } : {}),
     };
     if (this.hasSearchResults(results)) return results;
 

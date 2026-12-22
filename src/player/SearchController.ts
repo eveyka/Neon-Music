@@ -69,11 +69,23 @@ export class SearchController {
           });
         } else {
           const tracks = await this.searchTracks(normalizedQuery, (items) => {
-            const partial: SearchResults = { artists: [], tracks: items, albums: [], playlists: [] };
+            const partial: SearchResults = {
+              artists: [],
+              tracks: items,
+              albums: [],
+              playlists: [],
+              topResult: items[0] ? { kind: "track", item: items[0] } : undefined,
+            };
             this.writeCacheEntry(cacheKey, partial);
             onUpdate?.(partial);
           });
-          results = { artists: [], tracks, albums: [], playlists: [] };
+          results = {
+            artists: [],
+            tracks,
+            albums: [],
+            playlists: [],
+            topResult: tracks[0] ? { kind: "track", item: tracks[0] } : undefined,
+          };
         }
 
         this.writeCacheEntry(cacheKey, results);

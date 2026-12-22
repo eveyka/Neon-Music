@@ -208,11 +208,18 @@ export type BrowseTarget =
 /** The browse destinations Zuno knows how to open. */
 export type BrowseSurface = "home" | "explore" | "charts" | "moods" | "podcasts";
 
+export type SearchTopResult =
+  | { kind: "track"; item: Track }
+  | { kind: "artist"; item: Artist }
+  | { kind: "album"; item: Album }
+  | { kind: "playlist"; item: Playlist };
+
 export interface SearchResults {
   artists: Artist[];
   tracks: Track[];
   albums: Album[];
   playlists: Playlist[];
+  topResult?: SearchTopResult;
 }
 
 export interface TrackPage {

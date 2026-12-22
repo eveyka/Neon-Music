@@ -336,6 +336,7 @@ const MobileBottomNavHost = memo(function MobileBottomNavHost({
 const SearchOverlayHost = memo(function SearchOverlayHost({
   hiddenOnSettings,
   activeTabId,
+  initialQuery,
   albums,
   playlists,
   onClose,
@@ -350,6 +351,7 @@ const SearchOverlayHost = memo(function SearchOverlayHost({
 }: {
   hiddenOnSettings: boolean;
   activeTabId: string;
+  initialQuery?: string;
   albums: Album[];
   playlists: Playlist[];
   onClose: () => void;
@@ -369,6 +371,7 @@ const SearchOverlayHost = memo(function SearchOverlayHost({
       <SearchOverlay
         isOpen
         activeTabId={activeTabId}
+        initialQuery={initialQuery}
         searchController={searchController}
         albums={albums}
         playlists={playlists}
@@ -504,7 +507,13 @@ export default function App() {
   const [nextTabId, setNextTabId] = useState(
     () => restoredSession?.nextTabId ?? 2,
   );
+  const [searchInitialQuery, setSearchInitialQuery] = useState("");
   const openSearch = useCallback(() => {
+    setSearchInitialQuery("");
+    playerUIStore.setSearchOpen(true);
+  }, []);
+  const clearActiveSearch = useCallback(() => {
+    setSearchInitialQuery("");
     playerUIStore.setSearchOpen(true);
   }, []);
   const closeSearch = useCallback(() => {
@@ -2602,7 +2611,11 @@ export default function App() {
                 onOpenArtist={handleOpenArtist}
                 onOpenAlbum={handleNavigateAlbum}
                 onOpenPlaylist={handleNavigatePlaylist}
-                onEditSearch={openSearch}
+                onEditSearch={() => {
+                  setSearchInitialQuery(activeTab.searchQuery ?? "");
+                  playerUIStore.setSearchOpen(true);
+                }}
+                onClearSearch={clearActiveSearch}
               />
             )}
             {activeTab?.view === "library" && (
@@ -2730,6 +2743,7 @@ export default function App() {
       <SearchOverlayHost
         hiddenOnSettings={activeTab?.view === "settings"}
         activeTabId={activeTabId}
+        initialQuery={searchInitialQuery}
         albums={searchOverlayAlbums}
         playlists={searchOverlayPlaylists}
         onClose={closeSearch}
