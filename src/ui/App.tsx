@@ -3,6 +3,7 @@ import { AnimatePresence, motion, MotionConfig } from "motion/react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Album, Artist, Playlist, SearchResults, SpeedDialItem, Track } from "../datasource/types";
 import { looksLikeYouTubeLink } from "../datasource/youtube/links";
+import { parseDeepLink } from "../player/deepLink";
 import { useDisableContextMenu } from "./hooks/useDisableContextMenu";
 import { HomePage } from "./pages/HomePage";
 
@@ -910,6 +911,84 @@ export default function App() {
     return () => {
       delete win.__neno_handle_android_back;
       delete win.__zuno_handle_android_back;
+    };
+  }, []);
+
+  const deepLinkHandlerRef = useRef<(url: string) => "ok" | "ignored">(() => "ignored");
+  deepLinkHandlerRef.current = (rawUrl: string) => {
+    const parsed = parseDeepLink(rawUrl);
+    if (!parsed) return "ignored";
+
+    if (parsed.kind === "track") {
+      const initialTrack: Track = {
+        id: parsed.videoId,
+        source: "youtube",
+        title: parsed.title || "Loading...",
+        artist: parsed.artist || "YouTube Music",
+        artworkUrl: `https://i.ytimg.com/vi/${parsed.videoId}/hqdefault.jpg`,
+      };
+      void playerController.playTrackById(
+        parsed.videoId,
+        undefined,
+        true,
+        false,
+        undefined,
+        { initialTrack },
+      );
+      if (isMobile) {
+        playerUIStore.setMobileNowPlayingOpen(true);
+      }
+      return "ok";
+    }
+
+    if (parsed.kind === "playlist") {
+      handleNavigatePlaylist({
+        id: parsed.playlistId,
+        title: parsed.title || "Playlist",
+        owner: "YouTube Music",
+        isSaved: false,
+      });
+      return "ok";
+    }
+
+    if (parsed.kind === "album") {
+      handleNavigateAlbum({
+        id: parsed.albumId,
+        title: parsed.title || "Album",
+        artist: "YouTube Music",
+      });
+      return "ok";
+    }
+
+    if (parsed.kind === "artist") {
+      handleOpenArtist({
+        id: parsed.artistId,
+        name: parsed.name || "Artist",
+      });
+      return "ok";
+    }
+
+    return "ignored";
+  };
+
+  useEffect(() => {
+    const win = window as unknown as {
+      __neno_handle_deep_link?: (url: string) => string;
+      AndroidMediaBridge?: { consumePendingDeepLink?: () => string | null };
+    };
+    win.__neno_handle_deep_link = (url: string) => deepLinkHandlerRef.current(url);
+
+    try {
+      const pending = win.AndroidMediaBridge?.consumePendingDeepLink?.();
+      if (pending) {
+        deepLinkHandlerRef.current(pending);
+      }
+    } catch {
+      // Ignore if native bridge is unavailable
+    }
+
+    return () => {
+      delete win.__neno_handle_deep_link;
     };
   }, []);
 

@@ -20,6 +20,7 @@ import { queueDownloads } from "../../player/offlineStore";
 import { recordDownloadedPlaylist } from "../../player/downloadedPlaylists";
 import { hidePlaylist, unhidePlaylist, useHiddenPlaylistIds } from "../settings/hiddenPlaylists";
 import { shareContent } from "../../internal/share";
+import { buildAlbumShareUrl, buildPlaylistShareUrl } from "../links";
 import {
   PlaylistContext,
   type PlaylistContextMenuValue,
@@ -197,14 +198,13 @@ export function PlaylistContextMenuProvider({
       return `https://music.youtube.com/channel/${encodeURIComponent(album.id)}`;
     }
     if (album.id) {
-      return `https://music.youtube.com/browse/${encodeURIComponent(album.id)}`;
+      return buildAlbumShareUrl(album.id, album.title);
     }
     return `https://music.youtube.com/search?q=${encodeURIComponent(album.title)}`;
   };
 
   const getPlaylistUrl = (playlist: Playlist): string => {
-    const playlistId = playlist.id.replace(/^VL/, "");
-    return `https://music.youtube.com/playlist?list=${encodeURIComponent(playlistId)}`;
+    return buildPlaylistShareUrl(playlist.id, playlist.title);
   };
 
   const toggleAlbumSaved = async () => {

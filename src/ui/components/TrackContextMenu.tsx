@@ -16,6 +16,7 @@ import {
 } from "./trackContextMenuContext";
 import type { LibraryController } from "../../player/LibraryController";
 import { shareContent } from "../../internal/share";
+import { buildTrackShareUrl } from "../links";
 import { logInternalError } from "../../internal/logging";
 import {
   cancelDownload,
@@ -356,7 +357,7 @@ export function TrackContextMenuProvider({
     if (!track) return;
     const selectedTrack = track;
     setMenuPosition(null);
-    const shareUrl = `https://music.youtube.com/watch?v=${encodeURIComponent(selectedTrack.id)}`;
+    const shareUrl = buildTrackShareUrl(selectedTrack);
     const result = await shareContent({
       title: selectedTrack.title,
       text: `Listening to ${selectedTrack.title} by ${selectedTrack.artist}`,

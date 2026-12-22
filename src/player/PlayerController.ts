@@ -24,6 +24,7 @@ import {
   type BackgroundQueueTrackInput,
 } from "./rustAudio";
 import { DiscordRpcService } from "./DiscordRPC";
+import { buildTrackShareUrl } from "../ui/links";
 
 const QUEUE_BUFFER_AHEAD = 20;
 const BACKGROUND_QUEUE_BUFFER_AHEAD = 8;
@@ -156,7 +157,7 @@ function normalizePlaybackOrderMode(mode: unknown): PlaybackOrderMode {
 
 function getYouTubeMusicTrackUrl(track: Track): string | undefined {
   if (track.source !== "youtube" || !track.id) return undefined;
-  return `https://music.youtube.com/watch?v=${encodeURIComponent(track.id)}`;
+  return buildTrackShareUrl(track);
 }
 
 function getYouTubeMusicArtistUrl(track: Track): string | undefined {

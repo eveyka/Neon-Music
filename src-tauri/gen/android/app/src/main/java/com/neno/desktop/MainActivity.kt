@@ -1,5 +1,6 @@
 package com.neno.desktop
 
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Color
 import android.os.Build
@@ -179,6 +180,46 @@ class MainActivity : TauriActivity() {
         )
     }
 
+    @Volatile
+    private var pendingDeepLinkUrl: String? = null
+
+    private fun extractDeepLinkFromIntent(intent: Intent?): String? {
+        if (intent == null) return null
+        return when (intent.action) {
+            Intent.ACTION_VIEW -> intent.dataString?.takeIf { it.isNotBlank() }
+            Intent.ACTION_SEND -> {
+                if (intent.type?.startsWith("text/") == true || intent.type == "text/plain") {
+                    val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return null
+                    val regex = Regex("""(?:https?://|neonmusic://)\S+""", RegexOption.IGNORE_CASE)
+                    regex.find(sharedText)?.value?.trimEnd('.', ',', ')', ']', ';', '"', '\'')
+                } else {
+                    null
+                }
+            }
+            else -> null
+        }
+    }
+
+    private fun handleIncomingDeepLink(intent: Intent?) {
+        val url = extractDeepLinkFromIntent(intent) ?: return
+        pendingDeepLinkUrl = url
+        runOnUiThread {
+            try {
+                val wv = resolveWebView() ?: return@runOnUiThread
+                val quotedUrl = org.json.JSONObject.quote(url)
+                wv.evaluateJavascript(
+                    "(function(){ if (typeof window.__neno_handle_deep_link === 'function') { return window.__neno_handle_deep_link($quotedUrl); } return 'pending'; })()"
+                ) { result ->
+                    if (result == "\"ok\"" || result == "ok") {
+                        if (pendingDeepLinkUrl == url) {
+                            pendingDeepLinkUrl = null
+                        }
+                    }
+                }
+            } catch (_: Throwable) {}
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         try {
             enableEdgeToEdge()
@@ -252,6 +293,10 @@ class MainActivity : TauriActivity() {
                 setupWebView()
             }
         } catch (_: Throwable) {}
+
+        try {
+            handleIncomingDeepLink(intent)
+        } catch (_: Throwable) {}
     }
 
     override fun onWebViewCreate(webView: WebView) {
@@ -266,6 +311,7 @@ class MainActivity : TauriActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        handleIncomingDeepLink(intent)
         syncForegroundBackgroundState()
     }
 
@@ -563,6 +609,13 @@ class MainActivity : TauriActivity() {
     }
 
     class WebAppInterface(private val activity: MainActivity) {
+        @JavascriptInterface
+        fun consumePendingDeepLink(): String? {
+            val url = activity.pendingDeepLinkUrl
+            activity.pendingDeepLinkUrl = null
+            return url
+        }
+
         @JavascriptInterface
         fun setSystemBarsLight(isLight: Boolean) {
             activity.runOnUiThread {
