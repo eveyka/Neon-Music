@@ -204,10 +204,21 @@ pub(crate) type DeckHealth = Arc<dyn Fn() -> bool + Send + Sync>;
 pub(crate) type DeckNetworkWait = Arc<dyn Fn() -> bool + Send + Sync>;
 pub(crate) type DeckPromote = Arc<dyn Fn() + Send + Sync>;
 
+/// Computes a linear gain factor from YouTube's `loudnessDb` (relative to -14 LUFS).
+/// Positive values mean louder than target and are attenuated fully; negative values
+/// are gently boosted up to ~+3.2 dB so soft limiting protects peaks.
+pub(crate) fn compute_loudness_gain(loudness_db: Option<f32>) -> f32 {
+    match loudness_db {
+        Some(db) if db.is_finite() => 10_f32.powf(-db / 20.0).clamp(0.25, 1.45),
+        _ => 1.0,
+    }
+}
+
 struct Deck {
     sink: Player,
     track_id: Option<String>,
     duration_sec: f64,
+    loudness_gain: f32,
     health: Option<DeckHealth>,
     waiting_on_network: Option<DeckNetworkWait>,
     on_promote: Option<DeckPromote>,
@@ -219,6 +230,7 @@ impl Deck {
             sink,
             track_id: None,
             duration_sec: 0.0,
+            loudness_gain: 1.0,
             health: None,
             waiting_on_network: None,
             on_promote: None,
@@ -229,6 +241,7 @@ impl Deck {
         self.sink.stop();
         self.track_id = None;
         self.duration_sec = 0.0;
+        self.loudness_gain = 1.0;
         self.health = None;
         self.waiting_on_network = None;
         self.on_promote = None;
@@ -260,6 +273,7 @@ struct PendingStandby {
     track_id: String,
     source: BoxedSource,
     duration: f64,
+    loudness_gain: f32,
     health: Option<DeckHealth>,
     waiting_on_network: Option<DeckNetworkWait>,
     on_promote: Option<DeckPromote>,
@@ -274,6 +288,7 @@ pub(crate) enum Command {
         /// WebM usually does not, and a zero duration would break preload timing upstream.
         fallback_duration_sec: f64,
         decoded_duration_sec: Option<f64>,
+        loudness_db: Option<f32>,
         standby: bool,
         /// See `DeckHealth`. `None` for sources that cannot fail mid-playback.
         health: Option<DeckHealth>,
@@ -291,6 +306,11 @@ pub(crate) enum Command {
     Volume {
         volume: f32,
         muted: bool,
+    },
+    SetNormalization(bool),
+    SetSleepTimer {
+        duration_ms: Option<u64>,
+        fade_ms: u64,
     },
     Rate(f32),
     /// Reopens the stream on a different device, `None` for the OS default. Both decks are lost
@@ -781,6 +801,9 @@ fn run(
         active: 0,
         volume: 1.0,
         muted: false,
+        normalization_enabled: true,
+        sleep_deadline: None,
+        sleep_fade: Duration::from_secs(10),
         rate: 1.0,
         playing: false,
         fade: None,
@@ -828,6 +851,9 @@ struct Engine {
     active: usize,
     volume: f32,
     muted: bool,
+    normalization_enabled: bool,
+    sleep_deadline: Option<Instant>,
+    sleep_fade: Duration,
     rate: f32,
     playing: bool,
     fade: Option<Fade>,
@@ -849,6 +875,36 @@ impl Engine {
         } else {
             self.volume
         }
+    }
+
+    fn sleep_volume_scale(&self) -> f32 {
+        let Some(deadline) = self.sleep_deadline else {
+            return 1.0;
+        };
+        let now = Instant::now();
+        if now >= deadline {
+            return 0.0;
+        }
+        let fade_secs = self.sleep_fade.as_secs_f32();
+        if fade_secs <= 0.0 {
+            return 1.0;
+        }
+        let remaining = deadline.duration_since(now).as_secs_f32();
+        if remaining >= fade_secs {
+            return 1.0;
+        }
+        let t = (remaining / fade_secs).clamp(0.0, 1.0);
+        // Smoothstep ramp 1.0 -> 0.0
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    fn deck_output_volume(&self, deck_index: usize) -> f32 {
+        let norm_gain = if self.normalization_enabled {
+            self.decks[deck_index].loudness_gain
+        } else {
+            1.0
+        };
+        self.output_volume() * norm_gain * self.sleep_volume_scale()
     }
 
     fn clear_pending_standby(&mut self) {
@@ -890,6 +946,7 @@ impl Engine {
             deck.sink.append(pending.source);
             deck.track_id = Some(pending.track_id);
             deck.duration_sec = pending.duration;
+            deck.loudness_gain = pending.loudness_gain;
             deck.health = pending.health;
             deck.waiting_on_network = pending.waiting_on_network;
             deck.on_promote = pending.on_promote;
@@ -905,6 +962,7 @@ impl Engine {
                 source,
                 fallback_duration_sec,
                 decoded_duration_sec,
+                loudness_db,
                 standby,
                 health,
                 waiting_on_network,
@@ -919,6 +977,7 @@ impl Engine {
                     .filter(|value| *value > 0.0)
                     .unwrap_or(fallback_duration_sec)
                     .max(0.0);
+                let loudness_gain = compute_loudness_gain(loudness_db);
 
                 /*
                  * The standby deck is actively playing the outgoing track during a crossfade.
@@ -931,6 +990,7 @@ impl Engine {
                         track_id,
                         source,
                         duration,
+                        loudness_gain,
                         health,
                         waiting_on_network,
                         on_promote,
@@ -946,13 +1006,14 @@ impl Engine {
                     self.cancel_fade();
                 }
 
-                /*
-                 * The standby is silent until a transition ramps it up. A deck that inherited
-                 * the output volume would be audible the instant it was started, and a gapless
-                 * swap starts it in the same tick it becomes active.
-                 */
-                let volume = if standby { 0.0 } else { self.output_volume() };
                 let rate = self.rate;
+                let norm_enabled = self.normalization_enabled;
+                let base_vol = self.output_volume() * self.sleep_volume_scale();
+                let volume = if standby {
+                    0.0
+                } else {
+                    base_vol * (if norm_enabled { loudness_gain } else { 1.0 })
+                };
 
                 let deck = &mut self.decks[index];
                 deck.sink.stop();
@@ -962,6 +1023,7 @@ impl Engine {
                 deck.sink.append(source);
                 deck.track_id = Some(track_id);
                 deck.duration_sec = duration;
+                deck.loudness_gain = loudness_gain;
                 deck.health = health;
                 deck.waiting_on_network = waiting_on_network;
                 deck.on_promote = on_promote;
@@ -983,7 +1045,7 @@ impl Engine {
                  * `play` right after a transition to take the claim, and writing full volume
                  * here would jump the ramp to its end for the rest of the fade window.
                  */
-                let volume = self.fade.is_none().then(|| self.output_volume());
+                let volume = self.fade.is_none().then(|| self.deck_output_volume(self.active));
                 let deck = &mut self.decks[self.active];
                 if deck.track_id.is_none() {
                     let _ = reply.send(Err("no track is loaded".to_string()));
@@ -1035,7 +1097,30 @@ impl Engine {
                 self.muted = muted;
                 // A fade owns both volumes until it finishes; writing here would jump the ramp.
                 if self.fade.is_none() {
-                    self.decks[self.active].sink.set_volume(self.output_volume());
+                    let vol = self.deck_output_volume(self.active);
+                    self.decks[self.active].sink.set_volume(vol);
+                }
+            }
+            Command::SetNormalization(enabled) => {
+                self.normalization_enabled = enabled;
+                if self.fade.is_none() {
+                    let vol = self.deck_output_volume(self.active);
+                    self.decks[self.active].sink.set_volume(vol);
+                }
+            }
+            Command::SetSleepTimer { duration_ms, fade_ms } => {
+                match duration_ms {
+                    Some(ms) if ms > 0 => {
+                        self.sleep_deadline = Some(Instant::now() + Duration::from_millis(ms));
+                        self.sleep_fade = Duration::from_millis(fade_ms);
+                    }
+                    _ => {
+                        self.sleep_deadline = None;
+                    }
+                }
+                if self.fade.is_none() {
+                    let vol = self.deck_output_volume(self.active);
+                    self.decks[self.active].sink.set_volume(vol);
                 }
             }
             Command::Rate(rate) => {
@@ -1076,7 +1161,7 @@ impl Engine {
                 if let Some(promote) = self.decks[standby].on_promote.take() {
                     promote();
                 }
-                let target = self.output_volume();
+                let target = self.deck_output_volume(standby);
                 let outgoing = self.active;
                 self.active = standby;
                 self.playing = true;
@@ -1210,7 +1295,7 @@ impl Engine {
 
     fn cancel_fade(&mut self) {
         if let Some(fade) = self.fade.take() {
-            let volume = self.output_volume();
+            let volume = self.deck_output_volume(self.active);
             self.decks[self.active].sink.set_volume(volume);
             self.decks[fade.outgoing].clear();
             self.apply_pending_standby();
@@ -1230,7 +1315,8 @@ impl Engine {
             / fade.duration.as_secs_f32().max(f32::EPSILON))
         .clamp(0.0, 1.0);
         let outgoing = fade.outgoing;
-        let target = self.output_volume();
+        let outgoing_target = self.deck_output_volume(outgoing);
+        let active_target = self.deck_output_volume(self.active);
 
         /*
          * Equal-power rather than linear. Two linear ramps crossing at half volume sum to an
@@ -1239,21 +1325,49 @@ impl Engine {
          */
         self.decks[outgoing]
             .sink
-            .set_volume(target * (progress * std::f32::consts::FRAC_PI_2).cos());
+            .set_volume(outgoing_target * (progress * std::f32::consts::FRAC_PI_2).cos());
         self.decks[self.active]
             .sink
-            .set_volume(target * (progress * std::f32::consts::FRAC_PI_2).sin());
+            .set_volume(active_target * (progress * std::f32::consts::FRAC_PI_2).sin());
 
         if progress >= 1.0 {
             self.fade = None;
             self.decks[outgoing].clear();
-            self.decks[self.active].sink.set_volume(target);
+            self.decks[self.active].sink.set_volume(active_target);
             self.apply_pending_standby();
         }
     }
 
     fn tick(&mut self) {
         let index = self.active;
+
+        // Native background sleep timer: runs on the audio thread even while Android WebView is frozen.
+        if let Some(deadline) = self.sleep_deadline {
+            let now = Instant::now();
+            if now >= deadline {
+                let pos_sec = if self.decks[index].track_id.is_some() {
+                    self.decks[index].sink.get_pos().as_secs_f64()
+                } else {
+                    0.0
+                };
+                self.sleep_deadline = None;
+                self.cancel_fade();
+                self.decks[self.active].sink.pause();
+                self.playing = false;
+                self.stalled_ticks = 0;
+                // Restore full deck volume so the next manual play never starts silent.
+                let restored_vol = self.deck_output_volume(self.active);
+                self.decks[self.active].sink.set_volume(restored_vol);
+                crate::background_queue::on_native_sleep_timer_fired(&self.app, pos_sec);
+                let _ = self.app.emit("native-sleep-timer-fired", ());
+                return;
+            }
+            if self.playing && self.fade.is_none() && self.decks[index].track_id.is_some() {
+                let vol = self.deck_output_volume(index);
+                self.decks[index].sink.set_volume(vol);
+            }
+        }
+
         let Some(track_id) = self.decks[index].track_id.clone() else {
             self.stalled_ticks = 0;
             return;
@@ -1296,11 +1410,11 @@ impl Engine {
                     "[internal][tauri][warn] native_audio sink unexpectedly paused while playing=true track_id={}, auto-resuming",
                     track_id
                 );
-                let vol = self.output_volume();
+                let vol = self.deck_output_volume(index);
                 self.decks[index].sink.set_volume(vol);
                 self.decks[index].sink.play();
-            } else if !self.muted && self.decks[index].sink.volume() <= 0.0001 {
-                let vol = self.output_volume();
+            } else if !self.muted && self.sleep_deadline.is_none() && self.decks[index].sink.volume() <= 0.0001 {
+                let vol = self.deck_output_volume(index);
                 self.decks[index].sink.set_volume(vol);
             }
         }
@@ -1432,6 +1546,30 @@ pub(crate) fn notify_android_media_command(command: &str) {
             Ok(())
         });
         crate::android_clear_exception(&mut env);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_loudness_gain;
+
+    #[test]
+    fn compute_loudness_gain_clamps_and_handles_missing_or_nan() {
+        assert_eq!(compute_loudness_gain(None), 1.0);
+        assert_eq!(compute_loudness_gain(Some(f32::NAN)), 1.0);
+        assert_eq!(compute_loudness_gain(Some(f32::INFINITY)), 1.0);
+        assert!((compute_loudness_gain(Some(0.0)) - 1.0).abs() < 1e-5);
+
+        // +10 dB louder -> 10^(-0.5) ≈ 0.3162, within [0.25, 1.45]
+        let loud = compute_loudness_gain(Some(10.0));
+        assert!((loud - 10_f32.powf(-10.0 / 20.0)).abs() < 1e-5);
+        assert!(loud >= 0.25 && loud < 0.5);
+
+        // Extreme +20 dB clamps at 0.25
+        assert_eq!(compute_loudness_gain(Some(20.0)), 0.25);
+
+        // -10 dB quieter -> raw 3.16x clamps gently at 1.45 (~+3.2 dB)
+        assert_eq!(compute_loudness_gain(Some(-10.0)), 1.45);
     }
 }
 

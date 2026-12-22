@@ -73,6 +73,7 @@ let latestNativeAdvanceCount = 0;
 let endedListener: ((streamFailed?: boolean) => void) | null = null;
 let syncListener: ((state: BackgroundPlaybackSyncState) => void) | null = null;
 let resolveStreamListener: ((event: ResolveStreamEvent) => void) | null = null;
+let sleepTimerFiredListener: (() => void) | null = null;
 let unlisten: Promise<UnlistenFn[]> | null = null;
 
 /*
@@ -129,6 +130,10 @@ function ensureListening(): Promise<UnlistenFn[]> {
         if (!payload?.requestId || !payload?.trackId) return;
         resolveStreamListener?.(payload);
       }),
+      listen<void>("native-sleep-timer-fired", () => {
+        isClockRunning = false;
+        sleepTimerFiredListener?.();
+      }),
     ]);
   }
   return unlisten;
@@ -147,6 +152,18 @@ export function setSyncListener(listener: ((state: BackgroundPlaybackSyncState) 
 export function setResolveStreamListener(listener: ((event: ResolveStreamEvent) => void) | null): void {
   resolveStreamListener = listener;
   if (listener) void ensureListening();
+}
+
+export function setSleepTimerFiredListener(listener: (() => void) | null): void {
+  sleepTimerFiredListener = listener;
+  if (listener) void ensureListening();
+}
+
+export function setNativeSleepTimer(durationMs: number | null, fadeMs = 10_000): Promise<void> {
+  return invoke("native_audio_set_sleep_timer", {
+    durationMs: durationMs && durationMs > 0 ? Math.round(durationMs) : null,
+    fadeMs: Math.round(Math.max(0, fadeMs)),
+  });
 }
 
 /**

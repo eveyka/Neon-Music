@@ -17,6 +17,7 @@ import {
   getBackgroundSyncState,
   getLatestNativeAdvanceCount,
   provideBackgroundStreamSource,
+  setNativeSleepTimer,
   setOutputDevice,
   syncBackgroundQueue,
   type BackgroundPlaybackSyncState,
@@ -1105,14 +1106,25 @@ export class PlayerController {
    * sleep timer ruins the following morning.
    */
   setSleepTimer(minutes: number | null): void {
-    this.clearSleepTimer();
+    const useNativeTimer = inTauriRuntime() && usesRustAudioEngine();
+    this.clearSleepTimer(false);
     if (minutes === null || minutes <= 0) {
+      if (useNativeTimer) {
+        void setNativeSleepTimer(null, 0).catch(() => {});
+      }
       this.emit();
       return;
     }
 
     const durationMs = minutes * 60_000;
     this.sleepTimerDeadline = Date.now() + durationMs;
+
+    if (useNativeTimer) {
+      void setNativeSleepTimer(durationMs, SLEEP_FADE_MS).catch(() => {});
+      logInternalInfo("PlayerController.setSleepTimer (native)", { minutes });
+      this.emit();
+      return;
+    }
 
     if (durationMs > SLEEP_FADE_MS) {
       this.sleepFadeId = globalThis.setTimeout(() => {
@@ -1133,7 +1145,7 @@ export class PlayerController {
 
     this.sleepTimerId = globalThis.setTimeout(() => {
       void this.pause();
-      this.clearSleepTimer();
+      this.clearSleepTimer(false);
       logInternalInfo("PlayerController.sleepTimer fired");
       this.emit();
     }, durationMs) as unknown as number;
@@ -1142,13 +1154,23 @@ export class PlayerController {
     this.emit();
   }
 
+  handleNativeSleepTimerFired(): void {
+    this.clearSleepTimer(false);
+    if (this.state.status === "playing" || this.state.status === "loading") {
+      this.setState({ status: "paused" });
+    } else {
+      this.emit();
+    }
+    logInternalInfo("PlayerController.sleepTimer fired (native)");
+  }
+
   /** Remaining milliseconds, or null when no timer is running. */
   getSleepTimerRemainingMs(): number | null {
     if (this.sleepTimerDeadline === null) return null;
     return Math.max(0, this.sleepTimerDeadline - Date.now());
   }
 
-  private clearSleepTimer(): void {
+  private clearSleepTimer(notifyNative = true): void {
     if (this.sleepTimerId !== null) globalThis.clearTimeout(this.sleepTimerId);
     if (this.sleepFadeId !== null) globalThis.clearTimeout(this.sleepFadeId);
     this.sleepTimerId = null;
@@ -1157,6 +1179,9 @@ export class PlayerController {
     if (this.sleepRestoreVolume !== null) {
       this.audioEngine.setVolume(this.sleepRestoreVolume);
       this.sleepRestoreVolume = null;
+    }
+    if (notifyNative && inTauriRuntime() && usesRustAudioEngine()) {
+      void setNativeSleepTimer(null, 0).catch(() => {});
     }
   }
 
@@ -3699,6 +3724,12 @@ export class PlayerController {
     }
     const trackDur = this.state.currentTrack?.durationSec;
     return typeof trackDur === "number" && Number.isFinite(trackDur) && trackDur > 0 ? trackDur : 0;
+  }
+
+  getActiveStreamMimeType(): string | undefined {
+    const currentId = this.state.currentTrack?.id;
+    if (!currentId || this.activeStreamData?.trackId !== currentId) return undefined;
+    return this.activeStreamData.data.mimeType;
   }
 
   getVolume(): number {

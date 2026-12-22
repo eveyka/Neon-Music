@@ -18,6 +18,8 @@ import { hydrateMediaSessionSettings } from "./ui/settings/mediaSession";
 import { hydrateAudioQualitySettings } from "./internal/audioQuality";
 import { hydrateAudioEngineMode } from "./ui/settings/audioEngine";
 import { hydrateEqualizer } from "./ui/settings/equalizer";
+import { hydrateLoudnessNormalization } from "./ui/settings/loudnessNormalization";
+import { hydrateAudioEffects } from "./ui/settings/audioEffects";
 import { hydrateHiddenPlaylists } from "./ui/settings/hiddenPlaylists";
 import { hydrateOutputDevice } from "./ui/settings/audioOutputDevice";
 import { hydrateYouTubeAccountSettings } from "./ui/settings/youtubeAccount";
@@ -94,6 +96,8 @@ window.setTimeout(() => {
     hydrateTraySettings(),
     // Rust starts flat every launch, so the stored curve has to be pushed back down.
     hydrateEqualizer(),
+    hydrateLoudnessNormalization(),
+    hydrateAudioEffects(),
     hydrateHiddenPlaylists(),
     // Same reason: a fresh Rust process opens the OS default device until told otherwise.
     hydrateOutputDevice(),

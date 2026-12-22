@@ -9,7 +9,9 @@ import {
 } from "react";
 import { useReduceMotion } from "../settings/renderEffects";
 import { cn } from "@/lib/utils";
-import { CloseIcon, FullScreenIcon, LyricsIcon, QuitFullScreenIcon, RefreshIcon } from "@/ui/icons";
+import { CloseIcon, FullScreenIcon, LyricsIcon, QuitFullScreenIcon, RefreshIcon, ShareIcon } from "@/ui/icons";
+import { LyricsShareModal } from "../components/LyricsShareModal";
+import { triggerLightHaptic } from "../utils/haptics";
 import type { Lyrics, LyricsSourceAttempt, LyricsSourceStatus, LyricWord } from "../../datasource/types";
 import { LYRICS_SOURCES } from "../../datasource/youtube/lyricsSources";
 import { usePreferredLyricsSourceId } from "../../internal/lyricsSourcePreference";
@@ -101,6 +103,9 @@ export function LyricsView({ onClose }: LyricsViewProps) {
   const [isFollowPaused, setIsFollowPaused] = useState(false);
   const [focusIndex, setFocusIndex] = useState<number | null>(null);
   const [isOnline, setIsOnline] = useState(() => navigator.onLine);
+  const [isSelectionMode, setIsSelectionMode] = useState(false);
+  const [selectedIndices, setSelectedIndices] = useState<number[]>([]);
+  const [isShareModalOpen, setIsShareModalOpen] = useState(false);
 
   const scrollerRef = useRef<HTMLDivElement>(null);
   const lineRefs = useRef<Array<HTMLElement | null>>([]);
@@ -149,6 +154,9 @@ export function LyricsView({ onClose }: LyricsViewProps) {
     setFailed(false);
     setActiveIndex(-1);
     setFocusIndex(null);
+    setIsSelectionMode(false);
+    setSelectedIndices([]);
+    setIsShareModalOpen(false);
     lineRefs.current = [];
     if (!track) {
       setIsLoading(false);
@@ -371,7 +379,41 @@ export function LyricsView({ onClose }: LyricsViewProps) {
     scrollToLine(activeIndex, !reduce);
   };
 
+  const handleToggleSelectLine = (index: number) => {
+    const text = lines[index]?.text?.trim();
+    if (!text) return;
+    triggerLightHaptic();
+    setSelectedIndices((prev) => {
+      if (prev.length === 0) return [index];
+      if (prev.includes(index)) {
+        // Keep contiguous range by trimming from either edge
+        const min = prev[0];
+        const max = prev[prev.length - 1];
+        if (index === min) return prev.slice(1);
+        if (index === max) return prev.slice(0, -1);
+        return [index];
+      }
+      const min = prev[0];
+      const max = prev[prev.length - 1];
+      const nextMin = Math.min(min, index);
+      const nextMax = Math.max(max, index);
+      const rangeCount = nextMax - nextMin + 1;
+      if (rangeCount <= 5) {
+        const range: number[] = [];
+        for (let i = nextMin; i <= nextMax; i += 1) {
+          if (lines[i]?.text?.trim()) range.push(i);
+        }
+        return range.slice(0, 5);
+      }
+      return [index];
+    });
+  };
+
   const handleLineClick = (index: number) => {
+    if (isSelectionMode) {
+      handleToggleSelectLine(index);
+      return;
+    }
     const start = lines[index]?.startTimeSec;
     if (start === undefined) return;
     resumeFollow();
@@ -482,6 +524,30 @@ export function LyricsView({ onClose }: LyricsViewProps) {
       </p>
 
       <div className="absolute right-4 top-4 z-20 flex items-center gap-2">
+        {hasLines && track && (
+          <button
+            type="button"
+            className={cn(
+              "flex h-9 items-center gap-1.5 rounded-full px-3 text-xs font-semibold backdrop-blur transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              isSelectionMode
+                ? "bg-primary text-primary-foreground"
+                : "bg-card/60 text-muted-foreground hover:bg-card hover:text-foreground",
+            )}
+            onClick={() => {
+              triggerLightHaptic();
+              setIsSelectionMode((prev) => {
+                if (prev) setSelectedIndices([]);
+                return !prev;
+              });
+            }}
+            aria-pressed={isSelectionMode}
+            aria-label={isSelectionMode ? "Cancel lyrics selection" : "Share lyrics"}
+            title="Share lyrics quote card"
+          >
+            <ShareIcon size={15} />
+            <span className="hidden sm:inline">{isSelectionMode ? "Cancel" : "Share Lyrics"}</span>
+          </button>
+        )}
         <button
           type="button"
           className="flex size-9 items-center justify-center rounded-full bg-card/60 text-muted-foreground backdrop-blur transition-colors hover:bg-card hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -595,11 +661,14 @@ export function LyricsView({ onClose }: LyricsViewProps) {
                            prop value — otherwise line 300 of a long song would re-render on
                            every flip just because its distance went from 287 to 286. */
                         distance={
-                          activeIndex < 0
-                            ? 1
-                            : Math.min(DEPTH.length - 1, Math.abs(index - activeIndex))
+                          isSelectionMode
+                            ? selectedIndices.includes(index) ? 0 : 1
+                            : activeIndex < 0
+                              ? 1
+                              : Math.min(DEPTH.length - 1, Math.abs(index - activeIndex))
                         }
                         isActive={index === activeIndex}
+                        isSelected={isSelectionMode && selectedIndices.includes(index)}
                         activeWordIndex={index === activeIndex ? activeWordIndex : -1}
                         words={line.words}
                         isTabbable={index === tabbableIndex}
@@ -613,7 +682,12 @@ export function LyricsView({ onClose }: LyricsViewProps) {
                       <p
                         key={`${index}:${line.text}`}
                         ref={(element) => registerLine(index, element)}
-                        className="text-pretty py-1 leading-relaxed text-foreground/85"
+                        onClick={isSelectionMode ? () => handleToggleSelectLine(index) : undefined}
+                        className={cn(
+                          "text-pretty py-1 leading-relaxed text-foreground/85 transition-colors",
+                          isSelectionMode && "cursor-pointer rounded-xl px-3 -mx-3 hover:bg-white/[0.06]",
+                          isSelectionMode && selectedIndices.includes(index) && "bg-primary/20 text-foreground ring-1 ring-primary/40",
+                        )}
                       >
                         {line.text}
                         {translations?.[index] && (
@@ -639,7 +713,36 @@ export function LyricsView({ onClose }: LyricsViewProps) {
             aria-hidden="true"
           />
 
-          {isFollowPaused && activeIndex >= 0 && (
+          {isSelectionMode && (
+            <div className="fixed bottom-24 left-1/2 z-40 flex -translate-x-1/2 items-center gap-2.5 rounded-full border border-white/15 bg-[#18181d]/95 px-4 py-2 text-xs font-semibold text-white shadow-2xl backdrop-blur-md">
+              <span className="tabular-nums text-white/85">
+                {selectedIndices.length} / 5 lines selected
+              </span>
+              <button
+                type="button"
+                disabled={selectedIndices.length === 0}
+                onClick={() => {
+                  triggerLightHaptic();
+                  setIsShareModalOpen(true);
+                }}
+                className="rounded-full bg-primary px-3.5 py-1 text-xs font-bold text-primary-foreground active:scale-95 disabled:opacity-40"
+              >
+                Create Card
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsSelectionMode(false);
+                  setSelectedIndices([]);
+                }}
+                className="rounded-full bg-white/10 px-3 py-1 text-xs font-semibold text-white/80 hover:bg-white/20 active:scale-95"
+              >
+                Cancel
+              </button>
+            </div>
+          )}
+
+          {!isSelectionMode && isFollowPaused && activeIndex >= 0 && (
             <button
               type="button"
               className="absolute bottom-5 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-full bg-card px-4 py-2 text-sm font-medium text-foreground shadow-xl shadow-black/30 transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -674,6 +777,15 @@ export function LyricsView({ onClose }: LyricsViewProps) {
           {isSynced && track && <LyricsOffsetControl trackId={track.id} offset={offset} />}
         </div>
       </footer>
+
+      {track && (
+        <LyricsShareModal
+          isOpen={isShareModalOpen}
+          track={track}
+          lines={selectedIndices.map((idx) => lines[idx]?.text ?? "").filter(Boolean)}
+          onClose={() => setIsShareModalOpen(false)}
+        />
+      )}
     </section>
   );
 }
@@ -683,6 +795,7 @@ interface SyncedLineProps {
   text: string;
   distance: number;
   isActive: boolean;
+  isSelected?: boolean;
   activeWordIndex: number;
   words?: LyricWord[];
   isTabbable: boolean;
@@ -712,6 +825,7 @@ const SyncedLine = memo(function SyncedLine({
   text,
   distance,
   isActive,
+  isSelected = false,
   activeWordIndex,
   words,
   isTabbable,
@@ -768,6 +882,7 @@ const SyncedLine = memo(function SyncedLine({
         "group relative origin-left text-pretty text-start font-bold leading-[1.16] tracking-[-0.035em]",
         "transition-[opacity,filter,color] duration-500 ease-out",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring text-foreground",
+        isSelected && "rounded-xl bg-primary/20 px-3 -mx-3 py-1 ring-1 ring-primary/40",
         !isActive && "hover:opacity-100",
       )}
       style={{

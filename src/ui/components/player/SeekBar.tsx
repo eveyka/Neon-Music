@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { shallowEqual, usePlayerSelector } from "../../../player/playerStore";
 import { playerController } from "../../../player/playerStore";
 import { playerUIStore, usePlayerUIState } from "../../stores/playerUIStore";
+import { triggerLightHaptic } from "../../utils/haptics";
 import { cn, formatMinutesSeconds } from "@/lib/utils";
 
 /*
@@ -31,15 +32,23 @@ const SEEK_SLIDER_STACKED = [
   "disabled:cursor-default disabled:opacity-50",
   "focus-visible:outline-none",
   // Track: filled with clean white, unfilled with subtle semi-transparent white
-  "[&::-webkit-slider-runnable-track]:h-1 [&::-webkit-slider-runnable-track]:rounded-full",
+  "[&::-webkit-slider-runnable-track]:h-1 [&::-webkit-slider-runnable-track]:rounded-full [&::-webkit-slider-runnable-track]:transition-[height] [&::-webkit-slider-runnable-track]:duration-150",
   "[&::-webkit-slider-runnable-track]:bg-[linear-gradient(to_right,rgba(255,255,255,0.95)_var(--slider-progress),rgba(255,255,255,0.2)_var(--slider-progress))]",
   "[&::-moz-range-track]:h-1 [&::-moz-range-track]:rounded-full [&::-moz-range-track]:bg-white/20",
   "[&::-moz-range-progress]:h-1 [&::-moz-range-progress]:rounded-full [&::-moz-range-progress]:bg-white",
   // Thumb: visible circle matching YouTube Music mobile
   "[&::-webkit-slider-thumb]:size-3 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full",
   "[&::-webkit-slider-thumb]:-mt-1 [&::-webkit-slider-thumb]:bg-white [&::-webkit-slider-thumb]:shadow-[0_2px_4px_rgba(0,0,0,0.5)]",
-  "[&::-webkit-slider-thumb]:active:scale-125 [&::-webkit-slider-thumb]:transition-transform",
-  "[&::-moz-range-thumb]:size-3 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:bg-white",
+  "[&::-webkit-slider-thumb]:transition-transform [&::-webkit-slider-thumb]:duration-150",
+  "[&::-moz-range-thumb]:size-3 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:bg-white [&::-moz-range-thumb]:transition-transform [&::-moz-range-thumb]:duration-150",
+].join(" ");
+
+const SEEK_SLIDER_STACKED_ACTIVE = [
+  "[&::-webkit-slider-runnable-track]:h-1.5",
+  "[&::-moz-range-track]:h-1.5",
+  "[&::-moz-range-progress]:h-1.5",
+  "[&::-webkit-slider-thumb]:scale-125",
+  "[&::-moz-range-thumb]:scale-125",
 ].join(" ");
 
 /**
@@ -66,6 +75,7 @@ export function SeekBar({ layout = "horizontal", className }: SeekBarProps = {})
   const uiState = usePlayerUIState();
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
+  const [isScrubbing, setIsScrubbing] = useState(false);
   const seekTargetRef = useRef(0);
   const seekAnimationRef = useRef<number | null>(null);
   const seekAnimationDoneRef = useRef<(() => void) | null>(null);
@@ -202,6 +212,10 @@ export function SeekBar({ layout = "horizontal", className }: SeekBarProps = {})
     isPointerDownRef.current = true;
     isDraggingRef.current = false;
     seekTargetRef.current = displayedTimeRef.current;
+    if (layout === "stacked") {
+      setIsScrubbing(true);
+      triggerLightHaptic();
+    }
     playerUIStore.setSeeking(true);
   };
 
@@ -225,6 +239,10 @@ export function SeekBar({ layout = "horizontal", className }: SeekBarProps = {})
     const wasDragging = isDraggingRef.current;
     isPointerDownRef.current = false;
     isDraggingRef.current = false;
+    if (layout === "stacked") {
+      setIsScrubbing(false);
+      triggerLightHaptic();
+    }
     const seekTime = seekTargetRef.current;
     const animationDone = wasDragging
       ? Promise.resolve()
@@ -241,6 +259,9 @@ export function SeekBar({ layout = "horizontal", className }: SeekBarProps = {})
   const handleSeekCancel = () => {
     isPointerDownRef.current = false;
     isDraggingRef.current = false;
+    if (layout === "stacked") {
+      setIsScrubbing(false);
+    }
     cancelSeekAnimation();
     playerUIStore.setSeeking(false);
   };
@@ -274,25 +295,38 @@ export function SeekBar({ layout = "horizontal", className }: SeekBarProps = {})
   if (layout === "stacked") {
     return (
       <div className={cn("group/seek flex w-full flex-col gap-1.5", className)}>
-        <input
-          type="range"
-          min="0"
-          max={duration > 0 ? duration : 100}
-          step="any"
-          value={clampedTime}
-          onChange={handleSeekChange}
-          onKeyUp={commitKeyboardSeek}
-          onPointerDown={handleSeekStart}
-          onPointerMove={handleSeekMove}
-          onPointerUp={(event) => void handleSeekEnd(event)}
-          onPointerCancel={handleSeekCancel}
-          disabled={isDisabled}
-          className={SEEK_SLIDER_STACKED}
-          style={{
-            "--slider-progress": `${progressPercent}%`,
-          } as React.CSSProperties}
-          aria-label="Seek"
-        />
+        <div className="relative flex items-center py-1">
+          {isScrubbing && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute -top-9 z-30 -translate-x-1/2 rounded-full bg-black/80 backdrop-blur-md border border-white/15 px-2.5 py-1 text-xs font-semibold tabular-nums text-white shadow-lg"
+              style={{
+                left: `clamp(24px, ${progressPercent}%, calc(100% - 24px))`,
+              }}
+            >
+              {formatTime(clampedTime)}
+            </div>
+          )}
+          <input
+            type="range"
+            min="0"
+            max={duration > 0 ? duration : 100}
+            step="any"
+            value={clampedTime}
+            onChange={handleSeekChange}
+            onKeyUp={commitKeyboardSeek}
+            onPointerDown={handleSeekStart}
+            onPointerMove={handleSeekMove}
+            onPointerUp={(event) => void handleSeekEnd(event)}
+            onPointerCancel={handleSeekCancel}
+            disabled={isDisabled}
+            className={cn(SEEK_SLIDER_STACKED, isScrubbing && SEEK_SLIDER_STACKED_ACTIVE)}
+            style={{
+              "--slider-progress": `${progressPercent}%`,
+            } as React.CSSProperties}
+            aria-label="Seek"
+          />
+        </div>
         <div className="flex w-full items-center justify-between text-xs tabular-nums text-white/60 px-0.5 select-none">
           <span>{formatTime(clampedTime)}</span>
           <span>{formatTime(duration)}</span>

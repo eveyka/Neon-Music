@@ -1,6 +1,6 @@
 import type { Album, Artist, Playlist, SearchResults, SpeedDialItem, Track } from "../../datasource/types";
 
-export type TabView = "home" | "album" | "artist" | "playlist" | "related" | "search" | "history" | "browse" | "library" | "settings" | "speed-dial";
+export type TabView = "home" | "album" | "artist" | "playlist" | "related" | "search" | "history" | "stats" | "browse" | "library" | "settings" | "speed-dial";
 export type NavigableTabView = Exclude<TabView, "settings">;
 
 export interface TabViewState {

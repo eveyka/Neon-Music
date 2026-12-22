@@ -7,6 +7,7 @@ import {
   PauseActiveIcon,
   PlayActiveIcon,
   SkipNextIcon,
+  SkipPreviousIcon,
 } from "@/ui/icons";
 import { SpinnerSteps } from "@/components/motion/loader";
 import {
@@ -93,8 +94,28 @@ export function MobilePlayerBarInner({ onOpenNowPlaying, className }: MobilePlay
   );
   const { toggleTrackLike } = useTrackContextMenu();
 
-  const touchStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
+  const touchStateRef = useRef<{
+    x: number;
+    y: number;
+    time: number;
+    axis: "none" | "horizontal" | "vertical";
+    dx: number;
+    hapticFired: boolean;
+  } | null>(null);
+  const contentRowRef = useRef<HTMLDivElement | null>(null);
+  const leftHintRef = useRef<HTMLDivElement | null>(null);
+  const rightHintRef = useRef<HTMLDivElement | null>(null);
+  const resetTimerRef = useRef<number | null>(null);
+  const suppressClickRef = useRef(false);
+  const suppressClickTimerRef = useRef<number | null>(null);
   const lastPlayPauseTimeRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      if (resetTimerRef.current !== null) window.clearTimeout(resetTimerRef.current);
+      if (suppressClickTimerRef.current !== null) window.clearTimeout(suppressClickTimerRef.current);
+    };
+  }, []);
 
   const currentTrack = state.currentTrack;
   const isPlaying = state.status === "playing";
@@ -178,36 +199,188 @@ export function MobilePlayerBarInner({ onOpenNowPlaying, className }: MobilePlay
     toggleTrackLike(currentTrack);
   };
 
+  const clearSwipeTimers = () => {
+    if (resetTimerRef.current !== null) {
+      window.clearTimeout(resetTimerRef.current);
+      resetTimerRef.current = null;
+    }
+  };
+
+  const resetSwipeVisuals = (animate: boolean) => {
+    const row = contentRowRef.current;
+    if (row) {
+      row.style.transition = animate
+        ? "transform 200ms cubic-bezier(0.22, 1, 0.36, 1)"
+        : "none";
+      row.style.transform = "translate3d(0, 0, 0)";
+      if (!animate) {
+        row.style.willChange = "transform";
+      } else {
+        resetTimerRef.current = window.setTimeout(() => {
+          if (contentRowRef.current) {
+            contentRowRef.current.style.willChange = "auto";
+          }
+          resetTimerRef.current = null;
+        }, 210);
+      }
+    }
+    if (leftHintRef.current) {
+      leftHintRef.current.style.transition = animate ? "opacity 160ms ease-out, transform 160ms ease-out" : "none";
+      leftHintRef.current.style.opacity = "0";
+      leftHintRef.current.style.transform = "scale(0.92)";
+    }
+    if (rightHintRef.current) {
+      rightHintRef.current.style.transition = animate ? "opacity 160ms ease-out, transform 160ms ease-out" : "none";
+      rightHintRef.current.style.opacity = "0";
+      rightHintRef.current.style.transform = "scale(0.92)";
+    }
+  };
+
+  const armSuppressClick = () => {
+    suppressClickRef.current = true;
+    if (suppressClickTimerRef.current !== null) {
+      window.clearTimeout(suppressClickTimerRef.current);
+    }
+    suppressClickTimerRef.current = window.setTimeout(() => {
+      suppressClickRef.current = false;
+      suppressClickTimerRef.current = null;
+    }, 350);
+  };
+
+  const handleBarClick = () => {
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      return;
+    }
+    onOpenNowPlaying();
+  };
+
   const handleTouchStart = (e: React.TouchEvent) => {
-    touchStartRef.current = {
+    if (e.touches.length === 0) return;
+    clearSwipeTimers();
+    touchStateRef.current = {
       x: e.touches[0].clientX,
       y: e.touches[0].clientY,
       time: Date.now(),
+      axis: "none",
+      dx: 0,
+      hapticFired: false,
     };
+    if (contentRowRef.current) {
+      contentRowRef.current.style.transition = "none";
+      contentRowRef.current.style.willChange = "transform";
+    }
+  };
+
+  const handleTouchMove = (e: React.TouchEvent) => {
+    const touchState = touchStateRef.current;
+    if (!touchState || e.touches.length === 0) return;
+
+    const deltaX = e.touches[0].clientX - touchState.x;
+    const deltaY = e.touches[0].clientY - touchState.y;
+
+    if (touchState.axis === "none") {
+      if (Math.abs(deltaX) > 10 && Math.abs(deltaX) > Math.abs(deltaY)) {
+        touchState.axis = "horizontal";
+      } else if (Math.abs(deltaY) > 10 && Math.abs(deltaY) >= Math.abs(deltaX)) {
+        touchState.axis = "vertical";
+        return;
+      } else {
+        return;
+      }
+    }
+
+    if (touchState.axis !== "horizontal") return;
+
+    // Damp past commit threshold (52px) and clamp strictly to ±72px
+    const sign = deltaX < 0 ? -1 : 1;
+    const abs = Math.abs(deltaX);
+    const dampedAbs = abs <= 52 ? abs : Math.min(72, 52 + (abs - 52) * 0.35);
+    const dx = sign * dampedAbs;
+    touchState.dx = dx;
+
+    if (dampedAbs >= 48 && !touchState.hapticFired) {
+      touchState.hapticFired = true;
+      triggerLightHaptic();
+    }
+
+    if (contentRowRef.current) {
+      contentRowRef.current.style.transform = `translate3d(${dx}px, 0, 0)`;
+    }
+
+    const hintOpacity = Math.min(1, Math.max(0, (dampedAbs - 16) / 32));
+    const hintScale = dampedAbs >= 48 ? 1.05 : 0.92 + hintOpacity * 0.08;
+    if (dx > 0) {
+      if (leftHintRef.current) {
+        leftHintRef.current.style.transition = "none";
+        leftHintRef.current.style.opacity = String(hintOpacity);
+        leftHintRef.current.style.transform = `scale(${hintScale})`;
+      }
+      if (rightHintRef.current) {
+        rightHintRef.current.style.transition = "none";
+        rightHintRef.current.style.opacity = "0";
+      }
+    } else if (dx < 0) {
+      if (rightHintRef.current) {
+        rightHintRef.current.style.transition = "none";
+        rightHintRef.current.style.opacity = String(hintOpacity);
+        rightHintRef.current.style.transform = `scale(${hintScale})`;
+      }
+      if (leftHintRef.current) {
+        leftHintRef.current.style.transition = "none";
+        leftHintRef.current.style.opacity = "0";
+      }
+    }
+  };
+
+  const handleTouchCancel = () => {
+    if (!touchStateRef.current) return;
+    touchStateRef.current = null;
+    resetSwipeVisuals(true);
   };
 
   const handleTouchEnd = (e: React.TouchEvent) => {
-    if (!touchStartRef.current) return;
-    const deltaX = e.changedTouches[0].clientX - touchStartRef.current.x;
-    const deltaY = e.changedTouches[0].clientY - touchStartRef.current.y;
-    const duration = Date.now() - touchStartRef.current.time;
-    touchStartRef.current = null;
+    const touchState = touchStateRef.current;
+    if (!touchState) return;
+    const endTouch = e.changedTouches[0];
+    const deltaX = endTouch ? endTouch.clientX - touchState.x : touchState.dx;
+    const deltaY = endTouch ? endTouch.clientY - touchState.y : 0;
+    const { axis, dx, hapticFired } = touchState;
+    touchStateRef.current = null;
 
     // Swipe up opens Now Playing immediately
-    if (deltaY < -25 && Math.abs(deltaY) > Math.abs(deltaX)) {
+    if (axis !== "horizontal" && deltaY < -25 && Math.abs(deltaY) > Math.abs(deltaX)) {
+      resetSwipeVisuals(false);
       onOpenNowPlaying();
       return;
     }
 
-    // Horizontal swipe for skip tracks
-    if (Math.abs(deltaX) > 50 && Math.abs(deltaX) > Math.abs(deltaY) && duration < 500) {
-      triggerLightHaptic();
-      if (deltaX < 0) {
-        void playerController.skipToNext();
-      } else {
-        void playerController.skipToPrevious();
+    if (axis === "horizontal") {
+      armSuppressClick();
+      if (Math.abs(dx) >= 52) {
+        if (!hapticFired) triggerLightHaptic();
+        const isNext = dx < 0;
+        const slideOutX = isNext ? -72 : 72;
+        if (contentRowRef.current) {
+          contentRowRef.current.style.transition = "transform 120ms cubic-bezier(0.22, 1, 0.36, 1)";
+          contentRowRef.current.style.transform = `translate3d(${slideOutX}px, 0, 0)`;
+        }
+        clearSwipeTimers();
+        resetTimerRef.current = window.setTimeout(() => {
+          if (isNext) {
+            void playerController.skipToNext();
+          } else {
+            void playerController.skipToPrevious();
+          }
+          resetSwipeVisuals(true);
+        }, 120);
+        return;
       }
+      resetSwipeVisuals(true);
+      return;
     }
+
+    resetSwipeVisuals(true);
   };
 
   return (
@@ -215,9 +388,11 @@ export function MobilePlayerBarInner({ onOpenNowPlaying, className }: MobilePlay
       initial={{ y: 20, opacity: 0 }}
       animate={{ y: 0, opacity: 1 }}
       transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-      onClick={onOpenNowPlaying}
+      onClick={handleBarClick}
       onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
+      onTouchCancel={handleTouchCancel}
       className={cn(
         "relative flex w-full flex-col overflow-hidden rounded-2xl transform-gpu [contain:layout_style_paint]",
         "bg-[#16161b]/95 border border-white/[0.14]",
@@ -234,8 +409,33 @@ export function MobilePlayerBarInner({ onOpenNowPlaying, className }: MobilePlay
       {/* Top Progress Line */}
       <MiniPlayerProgress trackId={currentTrack.id} isPlaying={isPlaying} />
 
-      {/* Structured Content Row */}
-      <div className="flex items-center gap-3 px-2.5 py-1.5">
+      {/* Swipe Direction Edge Hints + Translating Track Content Row */}
+      <div className="relative overflow-hidden">
+        {/* Left hint (Prev on right drag) */}
+        <div
+          ref={leftHintRef}
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 left-3 z-0 flex items-center gap-1 text-[11px] font-semibold text-white/85 opacity-0 origin-left will-change-[opacity,transform]"
+        >
+          <SkipPreviousIcon size={16} className="fill-white/85 text-white/85" />
+          <span>Prev</span>
+        </div>
+
+        {/* Right hint (Next on left drag) */}
+        <div
+          ref={rightHintRef}
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 right-3 z-0 flex items-center gap-1 text-[11px] font-semibold text-white/85 opacity-0 origin-right will-change-[opacity,transform]"
+        >
+          <span>Next</span>
+          <SkipNextIcon size={16} className="fill-white/85 text-white/85" />
+        </div>
+
+        {/* Structured Content Row */}
+        <div
+          ref={contentRowRef}
+          className="relative z-10 flex items-center gap-3 px-2.5 py-1.5 transform-gpu"
+        >
         {/* Track Artwork / Live Mini Video Thumbnail */}
         <div
           className={cn(
@@ -282,6 +482,7 @@ export function MobilePlayerBarInner({ onOpenNowPlaying, className }: MobilePlay
               type="button"
               onClick={handleToggleLike}
               onTouchStart={(e) => e.stopPropagation()}
+              onTouchMove={(e) => e.stopPropagation()}
               onTouchEnd={(e) => e.stopPropagation()}
               className="flex size-9 items-center justify-center text-white/70 hover:text-white active:scale-[0.98] active:opacity-80 transition-[transform,opacity,color]"
               aria-label={isLiked ? "Unlike track" : "Like track"}
@@ -298,6 +499,7 @@ export function MobilePlayerBarInner({ onOpenNowPlaying, className }: MobilePlay
               type="button"
               onClick={handlePlayPause}
               onTouchStart={(e) => e.stopPropagation()}
+              onTouchMove={(e) => e.stopPropagation()}
               onTouchEnd={(e) => e.stopPropagation()}
               className="flex size-10 items-center justify-center text-white hover:text-white/80 active:scale-90 active:opacity-80 transition-[transform,opacity]"
               aria-label={isPlaying ? "Pause" : "Play"}
@@ -316,6 +518,7 @@ export function MobilePlayerBarInner({ onOpenNowPlaying, className }: MobilePlay
               type="button"
               onClick={handleNext}
               onTouchStart={(e) => e.stopPropagation()}
+              onTouchMove={(e) => e.stopPropagation()}
               onTouchEnd={(e) => e.stopPropagation()}
               className="flex size-9 items-center justify-center text-white/80 hover:text-white active:scale-90 active:opacity-80 transition-[transform,opacity]"
               aria-label="Next track"
@@ -324,6 +527,7 @@ export function MobilePlayerBarInner({ onOpenNowPlaying, className }: MobilePlay
             </button>
           </div>
         </div>
+      </div>
       </motion.div>
   );
 }

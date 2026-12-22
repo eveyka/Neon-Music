@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { cn } from "@/lib/utils";
-import { ClockIcon, TrashIcon } from "@/ui/icons";
+import { ClockIcon, TrashIcon, TrendingUpIcon } from "@/ui/icons";
 import type { Track } from "../../datasource/types";
 import type { PlayerControllerActions } from "../../player/playerStore";
 import {
@@ -55,8 +55,10 @@ interface HistoryDay {
  */
 export function HistoryPage({
   playerController,
+  onOpenStats,
 }: {
   playerController: PlayerControllerActions;
+  onOpenStats?: () => void;
 }) {
   const entries = usePlayHistory();
   const { currentTrackId, isPlaying } = useNowPlaying();
@@ -96,7 +98,7 @@ export function HistoryPage({
 
   return (
     <div className="flex flex-col gap-6">
-      <header className="flex items-end justify-between gap-4">
+      <header className="flex flex-wrap items-end justify-between gap-3">
         <div className="flex flex-col gap-0.5">
           <h1 className="text-3xl font-bold tracking-[-0.02em] text-foreground">History</h1>
           <p className="text-sm text-muted-foreground">
@@ -105,29 +107,42 @@ export function HistoryPage({
           </p>
         </div>
 
-        {/* Two-step in place, like the playlist delete: destructive, but not worth a modal. */}
-        <button
-          type="button"
-          onClick={() => {
-            if (confirmClear) {
-              clearPlayHistory();
-              setConfirmClear(false);
-              return;
-            }
-            setConfirmClear(true);
-          }}
-          onBlur={() => setConfirmClear(false)}
-          className={cn(
-            "flex shrink-0 items-center gap-2 rounded-full px-3.5 py-2 text-sm font-medium transition-colors",
-            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-            confirmClear
-              ? "bg-destructive/10 text-destructive"
-              : "bg-card text-muted-foreground hover:text-foreground",
+        <div className="flex items-center gap-2 shrink-0">
+          {onOpenStats && (
+            <button
+              type="button"
+              onClick={onOpenStats}
+              className="flex shrink-0 items-center gap-2 rounded-full bg-primary/15 border border-primary/25 px-3.5 py-2 text-sm font-semibold text-primary hover:bg-primary/20 transition-colors active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <TrendingUpIcon size={16} aria-hidden="true" />
+              <span>Recap</span>
+            </button>
           )}
-        >
-          <TrashIcon size={16} aria-hidden="true" />
-          {confirmClear ? "Click again to clear" : "Clear history"}
-        </button>
+
+          {/* Two-step in place, like the playlist delete: destructive, but not worth a modal. */}
+          <button
+            type="button"
+            onClick={() => {
+              if (confirmClear) {
+                clearPlayHistory();
+                setConfirmClear(false);
+                return;
+              }
+              setConfirmClear(true);
+            }}
+            onBlur={() => setConfirmClear(false)}
+            className={cn(
+              "flex shrink-0 items-center gap-2 rounded-full px-3.5 py-2 text-sm font-medium transition-colors",
+              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              confirmClear
+                ? "bg-destructive/10 text-destructive"
+                : "bg-card text-muted-foreground hover:text-foreground",
+            )}
+          >
+            <TrashIcon size={16} aria-hidden="true" />
+            {confirmClear ? "Click again to clear" : "Clear history"}
+          </button>
+        </div>
       </header>
 
       {days.map((day) => (

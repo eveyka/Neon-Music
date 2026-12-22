@@ -138,6 +138,183 @@ pub(crate) fn values() -> EqualizerValues {
         .unwrap_or(EqualizerValues::FLAT)
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct ReverbValues {
+    pub(crate) enabled: bool,
+    pub(crate) mix: f32,
+    pub(crate) room_size: f32,
+    pub(crate) damping: f32,
+}
+
+impl ReverbValues {
+    pub(crate) const OFF: Self = Self {
+        enabled: false,
+        mix: 0.0,
+        room_size: 0.7,
+        damping: 0.45,
+    };
+
+    fn is_active(&self) -> bool {
+        self.enabled && self.mix > 0.001
+    }
+
+    fn clamped(self) -> Self {
+        let clamp_range = |v: f32, min: f32, max: f32, fallback: f32| {
+            if v.is_finite() { v.clamp(min, max) } else { fallback }
+        };
+        let mix = clamp_range(self.mix, 0.0, 0.65, 0.0);
+        Self {
+            enabled: self.enabled && mix > 0.001,
+            mix,
+            room_size: clamp_range(self.room_size, 0.2, 0.92, 0.7),
+            damping: clamp_range(self.damping, 0.1, 0.9, 0.45),
+        }
+    }
+}
+
+struct ReverbState {
+    generation: AtomicU64,
+    values: Mutex<ReverbValues>,
+}
+
+static REVERB: ReverbState = ReverbState {
+    generation: AtomicU64::new(0),
+    values: Mutex::new(ReverbValues::OFF),
+};
+
+pub(crate) fn set_reverb_values(values: ReverbValues) {
+    if let Ok(mut guard) = REVERB.values.lock() {
+        *guard = values.clamped();
+    }
+    REVERB.generation.fetch_add(1, Ordering::Release);
+}
+
+pub(crate) fn reverb_values() -> ReverbValues {
+    REVERB
+        .values
+        .lock()
+        .map(|guard| *guard)
+        .unwrap_or(ReverbValues::OFF)
+}
+
+const COMB_TUNINGS_44K: [usize; 4] = [1116, 1188, 1277, 1356];
+const ALLPASS_TUNINGS_44K: [usize; 2] = [556, 441];
+const STEREO_SPREAD_44K: usize = 23;
+const ALLPASS_FEEDBACK: f32 = 0.5;
+
+struct CombFilter {
+    buffer: Vec<f32>,
+    index: usize,
+    filter_store: f32,
+}
+
+impl CombFilter {
+    fn new(size: usize) -> Self {
+        Self {
+            buffer: vec![0.0; size.max(1)],
+            index: 0,
+            filter_store: 0.0,
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, input: f32, feedback: f32, damp1: f32, damp2: f32) -> f32 {
+        let output = self.buffer[self.index];
+        self.filter_store = flush_denormal(output * damp2 + self.filter_store * damp1);
+        self.buffer[self.index] = flush_denormal(input + self.filter_store * feedback);
+        self.index += 1;
+        if self.index >= self.buffer.len() {
+            self.index = 0;
+        }
+        output
+    }
+
+    fn reset(&mut self) {
+        self.buffer.fill(0.0);
+        self.index = 0;
+        self.filter_store = 0.0;
+    }
+}
+
+struct AllPassFilter {
+    buffer: Vec<f32>,
+    index: usize,
+}
+
+impl AllPassFilter {
+    fn new(size: usize) -> Self {
+        Self {
+            buffer: vec![0.0; size.max(1)],
+            index: 0,
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, input: f32) -> f32 {
+        let buf_out = self.buffer[self.index];
+        let output = buf_out - input;
+        self.buffer[self.index] = flush_denormal(input + buf_out * ALLPASS_FEEDBACK);
+        self.index += 1;
+        if self.index >= self.buffer.len() {
+            self.index = 0;
+        }
+        output
+    }
+
+    fn reset(&mut self) {
+        self.buffer.fill(0.0);
+        self.index = 0;
+    }
+}
+
+struct ChannelReverb {
+    combs: [CombFilter; 4],
+    allpasses: [AllPassFilter; 2],
+}
+
+impl ChannelReverb {
+    fn new(sample_rate: f32, stereo_offset: bool) -> Self {
+        let scale = (sample_rate / 44_100.0).clamp(0.15, 4.0);
+        let spread = if stereo_offset { STEREO_SPREAD_44K } else { 0 };
+        let scaled = |base: usize| (((base + spread) as f32) * scale).round().max(1.0) as usize;
+        Self {
+            combs: [
+                CombFilter::new(scaled(COMB_TUNINGS_44K[0])),
+                CombFilter::new(scaled(COMB_TUNINGS_44K[1])),
+                CombFilter::new(scaled(COMB_TUNINGS_44K[2])),
+                CombFilter::new(scaled(COMB_TUNINGS_44K[3])),
+            ],
+            allpasses: [
+                AllPassFilter::new(scaled(ALLPASS_TUNINGS_44K[0])),
+                AllPassFilter::new(scaled(ALLPASS_TUNINGS_44K[1])),
+            ],
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, input: f32, feedback: f32, damp1: f32, damp2: f32) -> f32 {
+        // Scaled input keeps 4 parallel combs from saturating even with large room size.
+        let fed = input * 0.18;
+        let mut acc = 0.0;
+        for comb in &mut self.combs {
+            acc += comb.process(fed, feedback, damp1, damp2);
+        }
+        for allpass in &mut self.allpasses {
+            acc = allpass.process(acc);
+        }
+        flush_denormal(acc)
+    }
+
+    fn reset(&mut self) {
+        for comb in &mut self.combs {
+            comb.reset();
+        }
+        for allpass in &mut self.allpasses {
+            allpass.reset();
+        }
+    }
+}
+
 /**
  * One peaking filter, direct form I.
  *
@@ -241,6 +418,13 @@ pub(crate) struct EqualizedSource<S> {
     /// Per channel, because a biquad's history is per signal — sharing one across an interleaved
     /// stream filters left against right and produces a mess.
     filters: Vec<[Biquad; BAND_COUNT]>,
+    reverb_channels: Vec<ChannelReverb>,
+    reverb_enabled: bool,
+    reverb_mix: f32,
+    reverb_feedback: f32,
+    reverb_damp1: f32,
+    reverb_damp2: f32,
+    reverb_generation: u64,
     channel_index: usize,
     preamp: f32,
     bypass: bool,
@@ -255,6 +439,14 @@ impl<S: Source> EqualizedSource<S> {
             inner,
             sample_rate,
             filters: vec![[Biquad::PASSTHROUGH; BAND_COUNT]; channels.max(1)],
+            // Allocated lazily only when reverb is first turned on (zero cost when off).
+            reverb_channels: Vec::new(),
+            reverb_enabled: false,
+            reverb_mix: 0.0,
+            reverb_feedback: 0.7,
+            reverb_damp1: 0.45,
+            reverb_damp2: 0.55,
+            reverb_generation: u64::MAX,
             channel_index: 0,
             preamp: 1.0,
             bypass: true,
@@ -263,7 +455,40 @@ impl<S: Source> EqualizedSource<S> {
             generation: u64::MAX,
         };
         source.reload();
+        source.reload_reverb();
         source
+    }
+
+    fn reload_reverb(&mut self) {
+        self.reverb_generation = REVERB.generation.load(Ordering::Acquire);
+        let rv = reverb_values();
+        let was_enabled = self.reverb_enabled;
+        self.reverb_enabled = rv.is_active();
+        self.reverb_mix = rv.mix;
+        // Freeverb-style feedback & damping mapping (kept safely < 0.96 so energy decays cleanly).
+        self.reverb_feedback = rv.room_size.clamp(0.2, 0.92);
+        self.reverb_damp1 = rv.damping.clamp(0.1, 0.9);
+        self.reverb_damp2 = 1.0 - self.reverb_damp1;
+
+        if !self.reverb_enabled {
+            if was_enabled {
+                for ch in &mut self.reverb_channels {
+                    ch.reset();
+                }
+            }
+            return;
+        }
+
+        if self.reverb_channels.is_empty() {
+            let count = self.filters.len();
+            self.reverb_channels = (0..count)
+                .map(|ch| ChannelReverb::new(self.sample_rate, ch % 2 == 1))
+                .collect();
+        } else if !was_enabled {
+            for ch in &mut self.reverb_channels {
+                ch.reset();
+            }
+        }
     }
 
     fn reload(&mut self) {
@@ -304,18 +529,38 @@ impl<S: Source> Iterator for EqualizedSource<S> {
         if self.generation != EQUALIZER.generation.load(Ordering::Acquire) {
             self.reload();
         }
-        // Advance channel phase even while bypassed so toggling EQ mid-track stays channel-aligned.
+        if self.reverb_generation != REVERB.generation.load(Ordering::Acquire) {
+            self.reload_reverb();
+        }
+        // Advance channel phase even while bypassed so toggling EQ/reverb mid-track stays aligned.
         let channel = self.channel_index;
         self.channel_index = (self.channel_index + 1) % self.filters.len();
-        if self.bypass {
-            // Flat EQ stays bit-exact up to the overshoot safety ceiling, catching only >0 dBFS peaks.
+        if self.bypass && !self.reverb_enabled {
+            // Flat EQ with reverb off stays bit-exact up to the overshoot safety ceiling.
             return Some(soft_limit(sample, LIMITER_CEILING));
         }
 
-        let mut output = sample * self.preamp;
-        for filter in &mut self.filters[channel] {
-            output = filter.process(output);
+        let mut output = if self.bypass {
+            sample
+        } else {
+            let mut eq = sample * self.preamp;
+            for filter in &mut self.filters[channel] {
+                eq = filter.process(eq);
+            }
+            eq
+        };
+
+        if self.reverb_enabled && self.reverb_mix > 0.001 && channel < self.reverb_channels.len() {
+            let wet = self.reverb_channels[channel].process(
+                output,
+                self.reverb_feedback,
+                self.reverb_damp1,
+                self.reverb_damp2,
+            );
+            let mix = self.reverb_mix;
+            output = flush_denormal(output * (1.0 - mix * 0.45) + wet * mix);
         }
+
         Some(soft_limit(output, EQ_LIMITER_KNEE))
     }
 
@@ -359,6 +604,9 @@ impl<S: Source> Source for EqualizedSource<S> {
                 filter.y1 = 0.0;
                 filter.y2 = 0.0;
             }
+        }
+        for ch in &mut self.reverb_channels {
+            ch.reset();
         }
         self.channel_index = 0;
         Ok(())
@@ -481,5 +729,88 @@ mod tests {
         assert!(soft_limit(3.2, EQ_LIMITER_KNEE) < 1.0);
         assert!(soft_limit(-3.2, EQ_LIMITER_KNEE) > -1.0);
         assert_eq!(soft_limit(f32::NAN, EQ_LIMITER_KNEE), 0.0);
+    }
+
+    #[test]
+    fn equalized_source_reverb_stays_bounded_and_finite_for_mono_and_stereo() {
+        use super::{set_reverb_values, ChannelReverb, EqualizedSource, ReverbValues};
+        use std::num::NonZero;
+
+        struct ImpulseSource {
+            channels: NonZero<u16>,
+            sample_rate: NonZero<u32>,
+            remaining: usize,
+            total: usize,
+        }
+        impl Iterator for ImpulseSource {
+            type Item = f32;
+            fn next(&mut self) -> Option<f32> {
+                if self.remaining == 0 {
+                    return None;
+                }
+                let idx = self.total - self.remaining;
+                self.remaining -= 1;
+                Some(if idx < self.channels.get() as usize { 0.9 } else { 0.0 })
+            }
+        }
+        impl rodio::Source for ImpulseSource {
+            fn current_span_len(&self) -> Option<usize> {
+                Some(self.remaining)
+            }
+            fn channels(&self) -> rodio::ChannelCount {
+                self.channels
+            }
+            fn sample_rate(&self) -> rodio::SampleRate {
+                self.sample_rate
+            }
+            fn total_duration(&self) -> Option<std::time::Duration> {
+                None
+            }
+        }
+
+        // Direct stereo/mono reverb tail test (isolated from global state races across parallel tests).
+        for ch_count in [1usize, 2usize] {
+            let mut revs: Vec<ChannelReverb> = (0..ch_count)
+                .map(|i| ChannelReverb::new(48_000.0, i % 2 == 1))
+                .collect();
+            let mut tail_energy = 0.0f32;
+            for n in 0..(4_000 * ch_count) {
+                let x = if n < ch_count { 0.9 } else { 0.0 };
+                let y = revs[n % ch_count].process(x, 0.78, 0.45, 0.55);
+                assert!(y.is_finite());
+                assert!(y.abs() < 4.0);
+                if n > 1_000 * ch_count {
+                    tail_energy += y * y;
+                }
+            }
+            assert!(tail_energy > 0.0, "reverb must produce a non-zero decaying tail");
+        }
+
+        // Verify EqualizedSource bounds output within LIMITER_CEILING with reverb enabled vs off.
+        set_reverb_values(ReverbValues::OFF);
+        let src_off = ImpulseSource {
+            channels: NonZero::new(2).unwrap(),
+            sample_rate: NonZero::new(48_000).unwrap(),
+            remaining: 512,
+            total: 512,
+        };
+        let off_samples: Vec<f32> = EqualizedSource::new(src_off).collect();
+        assert!(off_samples.iter().all(|s| s.is_finite() && s.abs() <= LIMITER_CEILING));
+
+        set_reverb_values(ReverbValues {
+            enabled: true,
+            mix: 0.45,
+            room_size: 0.85,
+            damping: 0.4,
+        });
+        let src_on = ImpulseSource {
+            channels: NonZero::new(2).unwrap(),
+            sample_rate: NonZero::new(48_000).unwrap(),
+            remaining: 4096,
+            total: 4096,
+        };
+        let on_samples: Vec<f32> = EqualizedSource::new(src_on).collect();
+        assert!(on_samples.iter().all(|s| s.is_finite() && s.abs() <= LIMITER_CEILING));
+        set_reverb_values(ReverbValues::OFF);
     }
 }

@@ -1044,6 +1044,34 @@ class MediaPlaybackService : Service() {
         }
     }
 
+    internal fun getCurrentArtworkBitmap(): Bitmap? = currentArtworkBitmap
+
+    internal fun handleWidgetAction(action: String) {
+        resumeHandler.post {
+            if (isStopping) return@post
+            when (action) {
+                MusicWidgetProvider.ACTION_WIDGET_PLAY_PAUSE -> {
+                    val isPlayingNow = isPlaying || currentPlaybackState == "playing" || currentPlaybackState == "loading"
+                    if (isPlayingNow) {
+                        pausedDueToInterruption = false
+                        isInterruptedByCall = false
+                        isInterruptedByAudioFocus = false
+                        isInterruptedByBluetoothShift = false
+                        dispatchPause(isTransient = false)
+                    } else {
+                        dispatchPlay()
+                    }
+                }
+                MusicWidgetProvider.ACTION_WIDGET_NEXT -> {
+                    sendMediaCommand("next")
+                }
+                MusicWidgetProvider.ACTION_WIDGET_PREV -> {
+                    sendMediaCommand("prev")
+                }
+            }
+        }
+    }
+
     private fun applyStop() {
         isStopping = true
         isServiceRunning = false
@@ -1055,6 +1083,15 @@ class MediaPlaybackService : Service() {
         isPlaybackActive = false
         currentPlaybackState = "paused"
         isForegroundStarted = false
+        try {
+            MusicWidgetProvider.updateAllWidgets(
+                applicationContext,
+                currentTitle,
+                currentArtist,
+                false,
+                currentArtworkBitmap
+            )
+        } catch (_: Throwable) {}
         sendMediaCommand("pause")
         abandonAudioFocus()
         unregisterNoisyReceiver()
@@ -1532,6 +1569,16 @@ class MediaPlaybackService : Service() {
             }
 
             val largeIcon = currentArtworkBitmap ?: getFallbackLargeIcon()
+
+            try {
+                MusicWidgetProvider.updateAllWidgets(
+                    applicationContext,
+                    currentTitle,
+                    currentArtist,
+                    isPlayingNow || isLoading,
+                    currentArtworkBitmap
+                )
+            } catch (_: Throwable) {}
 
             val subTextString = when {
                 isLoading -> "Neon Music • Loading..."

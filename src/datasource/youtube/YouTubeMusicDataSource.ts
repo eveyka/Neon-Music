@@ -6069,7 +6069,7 @@ export class YouTubeMusicDataSource extends DataSource {
     track: Track,
     quality: AudioQuality,
     clientOrder: readonly ClientLabel[],
-  ): Promise<{ url: string; mimeType: string; cookie?: string; contentLength?: number }> {
+  ): Promise<{ url: string; mimeType: string; cookie?: string; contentLength?: number; loudnessDb?: number }> {
     const deprioritized = deprioritizedClientByTrack.get(track.id);
     let effectiveOrder = clientOrder;
     if (deprioritized && Date.now() < deprioritized.until && clientOrder.includes(deprioritized.label)) {
@@ -6098,6 +6098,7 @@ export class YouTubeMusicDataSource extends DataSource {
       let streamClient: ClientLabel | null = null;
       let streamMimeType = "audio/webm; codecs=\"opus\"";
       let streamContentLength: number | undefined = undefined;
+      let streamLoudnessDb: number | undefined = undefined;
 
       for (const label of effectiveOrder) {
         for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -6184,6 +6185,13 @@ export class YouTubeMusicDataSource extends DataSource {
             streamContentLength = (format as any).content_length
               ? Number((format as any).content_length)
               : undefined;
+            const rawLoudnessDb = (info as {
+              player_config?: { audio_config?: { loudness_db?: unknown } };
+            }).player_config?.audio_config?.loudness_db;
+            streamLoudnessDb =
+              typeof rawLoudnessDb === "number" && Number.isFinite(rawLoudnessDb)
+                ? rawLoudnessDb
+                : undefined;
             logInternalInfo("YouTubeMusicDataSource.getStreamData format selected", {
               trackId: track.id,
               client: label,
@@ -6218,6 +6226,7 @@ export class YouTubeMusicDataSource extends DataSource {
         // client: googlevideo rejects mismatched session cookies on range chunks with HTTP 403.
         cookie: streamClient === "download" ? undefined : (this.musicCookie ?? undefined),
         contentLength: streamContentLength,
+        loudnessDb: streamLoudnessDb,
       };
       if (streamClient) {
         lastResolvedClientByTrack.set(track.id, streamClient);
@@ -6769,7 +6778,7 @@ export class YouTubeMusicDataSource extends DataSource {
   async resolveStreamUrl(
     track: Track,
     quality: AudioQuality = getStreamingQuality(),
-  ): Promise<{ url: string; mimeType: string; cookie?: string; contentLength?: number }> {
+  ): Promise<{ url: string; mimeType: string; cookie?: string; contentLength?: number; loudnessDb?: number }> {
     const authFirst = usesAuthenticatedStreaming() && Boolean(this.musicCookie);
     const order: ClientLabel[] = authFirst
       ? ["music", "download", "web"]
@@ -6788,7 +6797,7 @@ export class YouTubeMusicDataSource extends DataSource {
   async resolveDownloadUrl(
     track: Track,
     quality: AudioQuality = getDownloadQuality(),
-  ): Promise<{ url: string; mimeType: string; cookie?: string; contentLength?: number }> {
+  ): Promise<{ url: string; mimeType: string; cookie?: string; contentLength?: number; loudnessDb?: number }> {
     return this.resolveStream(track, quality, ["download", "music", "web"]);
   }
 
@@ -7745,16 +7754,17 @@ export class YouTubeMusicDataSource extends DataSource {
       };
     }
 
-    const { url, mimeType, cookie, contentLength } = await this.resolveStreamUrl(track);
+    const { url, mimeType, cookie, contentLength, loudnessDb } = await this.resolveStreamUrl(track);
     logInternalInfo("YouTubeMusicDataSource.getRustStreamData resolved", {
       trackId: track.id,
       mimeType,
       authenticated: Boolean(cookie),
       contentLength,
+      loudnessDb,
     });
     return {
       mimeType,
-      rustSource: { kind: "stream", url, mimeType, cookie, contentLength },
+      rustSource: { kind: "stream", url, mimeType, cookie, contentLength, loudnessDb },
     };
   }
 

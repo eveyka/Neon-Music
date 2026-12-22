@@ -4264,7 +4264,7 @@ async fn offline_audio_save(
         );
     }
 
-    let (direct_url, _mime_type, expected_len) =
+    let (direct_url, _mime_type, expected_len, _loudness_db) =
         resolve_direct_youtube_audio_stream(&track_id)
             .await
             .map_err(|fallback_err| match primary_error {
@@ -5107,6 +5107,8 @@ pub(crate) enum NativeAudioSource {
         cookie: Option<String>,
         #[serde(default)]
         content_length: Option<u64>,
+        #[serde(default)]
+        loudness_db: Option<f32>,
     },
     /// A track already in the offline store.
     #[serde(rename_all = "camelCase")]
@@ -5142,6 +5144,7 @@ fn open_native_audio_reader(
             mime_type,
             cookie,
             content_length,
+            ..
         } => {
             let request_url = url::Url::parse(&url)
                 .map_err(|error| cache_error(format!("audio URL parse failed: {error}")))?;
@@ -5341,6 +5344,10 @@ async fn native_audio_load_impl(
     standby: Option<bool>,
     min_healthy_bytes: usize,
 ) -> Result<f64, CommandError> {
+    let loudness_db = match &source {
+        NativeAudioSource::Stream { loudness_db, .. } => *loudness_db,
+        _ => None,
+    };
     let NativeAudioReader { reader, mime_type, buffer } =
         open_native_audio_reader(app, &track_id, source, standby.unwrap_or(false))?;
     let started_at = Instant::now();
@@ -5455,6 +5462,7 @@ async fn native_audio_load_impl(
         source: decoded,
         fallback_duration_sec: duration_sec.unwrap_or(0.0),
         decoded_duration_sec: decoded_duration,
+        loudness_db,
         standby: standby.unwrap_or(false),
         health,
         waiting_on_network,
@@ -5537,6 +5545,46 @@ fn native_audio_set_equalizer(preamp_db: f32, bands_db: Vec<f32>) -> Result<(), 
     values.bands_db.copy_from_slice(&bands_db);
     equalizer::set_values(values);
     Ok(())
+}
+
+#[tauri::command]
+fn native_audio_set_reverb(
+    enabled: bool,
+    mix: f32,
+    room_size: f32,
+    damping: f32,
+) -> Result<(), CommandError> {
+    equalizer::set_reverb_values(equalizer::ReverbValues {
+        enabled,
+        mix,
+        room_size,
+        damping,
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn native_audio_set_normalization(
+    state: tauri::State<'_, audio::NativeAudio>,
+    enabled: bool,
+) -> Result<(), CommandError> {
+    state
+        .send(audio::Command::SetNormalization(enabled))
+        .map_err(cache_error)
+}
+
+#[tauri::command]
+fn native_audio_set_sleep_timer(
+    state: tauri::State<'_, audio::NativeAudio>,
+    duration_ms: Option<u64>,
+    fade_ms: Option<u64>,
+) -> Result<(), CommandError> {
+    state
+        .send(audio::Command::SetSleepTimer {
+            duration_ms,
+            fade_ms: fade_ms.unwrap_or(10_000),
+        })
+        .map_err(cache_error)
 }
 
 #[tauri::command]
@@ -5735,7 +5783,7 @@ async fn fetch_direct_youtube_audio_candidate(
     api_url: &str,
     context: serde_json::Value,
     client_name: &str,
-) -> Option<(String, String, Option<u64>)> {
+) -> Option<(String, String, Option<u64>, Option<f32>)> {
     let client_version = context
         .get("client")
         .and_then(|c| c.get("clientVersion"))
@@ -5790,6 +5838,13 @@ async fn fetch_direct_youtube_audio_candidate(
         .get("streamingData")
         .and_then(|sd| sd.get("adaptiveFormats"))
         .and_then(|af| af.as_array())?;
+    let loudness_db = json
+        .get("playerConfig")
+        .and_then(|pc| pc.get("audioConfig"))
+        .and_then(|ac| ac.get("loudnessDb"))
+        .and_then(|v| v.as_f64())
+        .map(|v| v as f32)
+        .filter(|v| v.is_finite());
 
     let mut best_url: Option<String> = None;
     let mut best_mime: Option<String> = None;
@@ -5868,6 +5923,7 @@ async fn fetch_direct_youtube_audio_candidate(
             url,
             best_mime.unwrap_or_else(|| "audio/mp4".to_string()),
             best_clen,
+            loudness_db,
         )
     })
 }
@@ -5972,7 +6028,7 @@ async fn query_direct_clients_in_order(
     client: &reqwest::Client,
     video_id: &str,
     client_keys: &[&'static str],
-) -> Vec<(String, String, Option<u64>)> {
+) -> Vec<(String, String, Option<u64>, Option<f32>)> {
     let queries = client_keys.iter().copied().map(|client_key| async move {
         let (attempt_name, context, client_name) = match client_key {
             "ANDROID_VR" => ("YouTube ANDROID_VR", create_android_vr_context(), "28"),
@@ -6006,7 +6062,7 @@ async fn query_direct_clients_in_order(
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub(crate) async fn resolve_direct_youtube_audio_candidates(
     video_id: &str,
-) -> Result<Vec<(String, String, Option<u64>)>, CommandError> {
+) -> Result<Vec<(String, String, Option<u64>, Option<f32>)>, CommandError> {
     let client = shared_proxy_client()?;
     let now = Instant::now();
     let (planned, all_cooled, cooled_fallback) = {
@@ -6044,7 +6100,7 @@ pub(crate) async fn resolve_direct_youtube_audio_candidates(
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub(crate) async fn resolve_direct_youtube_audio_stream(
     video_id: &str,
-) -> Result<(String, String, Option<u64>), CommandError> {
+) -> Result<(String, String, Option<u64>, Option<f32>), CommandError> {
     resolve_direct_youtube_audio_candidates(video_id)
         .await?
         .into_iter()
@@ -7614,6 +7670,9 @@ pub fn run() {
             native_audio_ack_sync_state,
             native_provide_stream_source,
             native_audio_set_equalizer,
+            native_audio_set_reverb,
+            native_audio_set_normalization,
+            native_audio_set_sleep_timer,
             native_audio_list_output_devices,
             native_audio_set_output_device,
             media_server_release,

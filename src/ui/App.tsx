@@ -32,6 +32,9 @@ const BrowsePage = lazy(() =>
 const HistoryPage = lazy(() =>
   import("./pages/HistoryPage").then((m) => ({ default: m.HistoryPage })),
 );
+const StatsPage = lazy(() =>
+  import("./pages/StatsPage").then((m) => ({ default: m.StatsPage })),
+);
 const loadSettingsPage = () =>
   import("./pages/SettingsPage").then((m) => ({ default: m.SettingsPage }));
 const SettingsPage = lazy(loadSettingsPage);
@@ -219,6 +222,8 @@ function getNavigationKey(state: TabViewState): string {
       return "home";
     case "history":
       return "history";
+    case "stats":
+      return "stats";
     case "browse":
       return "browse";
     case "library":
@@ -1519,6 +1524,20 @@ export default function App() {
     setNextTabId((currentId) => currentId + 1);
   };
 
+  const handleOpenStats = () => {
+    playerUIStore.setLyricsOpen(false);
+    const statsTab = tabs.find((tab) => tab.view === "stats");
+    if (statsTab) {
+      setActiveTabId(statsTab.id);
+      return;
+    }
+
+    const newId = nextTabId.toString();
+    setTabs((prevTabs) => [...prevTabs, { id: newId, view: "stats", title: "Neon Recap" }]);
+    setActiveTabId(newId);
+    setNextTabId((currentId) => currentId + 1);
+  };
+
   const handleOpenLibrary = useCallback(() => {
     playerUIStore.setLyricsOpen(false);
     const libraryTab = tabs.find((tab) => tab.view === "library");
@@ -2608,7 +2627,17 @@ export default function App() {
               />
             )}
             {activeTab?.view === "history" && (
-              <HistoryPage playerController={playerController} />
+              <HistoryPage
+                playerController={playerController}
+                onOpenStats={handleOpenStats}
+              />
+            )}
+            {activeTab?.view === "stats" && (
+              <StatsPage
+                playerController={playerController}
+                onOpenArtist={handleOpenArtist}
+                onBack={handleOpenHistory}
+              />
             )}
             {activeTab?.view === "settings" && (
               <SettingsPage

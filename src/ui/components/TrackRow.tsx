@@ -5,6 +5,7 @@ import {
   type ComponentPropsWithoutRef,
   type MouseEvent,
   type ReactNode,
+  type TouchEvent,
 } from "react";
 import { cn } from "@/lib/utils";
 import { propsEqualIgnoringHandlers } from "../../internal/propsEqual";
@@ -18,7 +19,9 @@ import {
   useOfflineSelector,
 } from "../../player/offlineStore";
 import type { Track, TrackRating } from "../../datasource/types";
-import { libraryController, playerController, useLibrarySelector } from "../../player/playerStore";
+import { libraryController, playerController, useLibrarySelector, useTrackLiked } from "../../player/playerStore";
+import { isMobileDevice } from "../platform";
+import { triggerLightHaptic } from "../utils/haptics";
 import { useTrackContextMenu } from "./TrackContextMenu";
 import { ArtistLinks } from "./ArtistLinks";
 import { TrackArtwork } from "./TrackArtwork";
@@ -383,13 +386,15 @@ export const TrackRow = memo(function TrackRow({
    * current state when you click it.
    */
   // Stable across renders (the provider memoizes it), so reading it here costs the memo nothing.
-  const { openAlbumForTrack } = useTrackContextMenu();
+  const { openAlbumForTrack, toggleTrackLike } = useTrackContextMenu();
+  const isLiked = useTrackLiked(isMobileDevice ? track.id : undefined);
   const handlersRef = useRef({
     onSelect,
     onContextMenu,
     onQuickAdd,
     onQuickAddToQueue,
     onToggleSelected,
+    toggleTrackLike,
   });
   handlersRef.current = {
     onSelect,
@@ -397,11 +402,164 @@ export const TrackRow = memo(function TrackRow({
     onQuickAdd,
     onQuickAddToQueue,
     onToggleSelected,
+    toggleTrackLike,
   };
+
+  // Mobile horizontal swipe refs (zero React re-renders during touchmove)
+  const rowSurfaceRef = useRef<HTMLDivElement | null>(null);
+  const leftActionRef = useRef<HTMLDivElement | null>(null);
+  const rightActionRef = useRef<HTMLDivElement | null>(null);
+  const touchStartXRef = useRef<number | null>(null);
+  const touchStartYRef = useRef<number | null>(null);
+  const currentOffsetRef = useRef<number>(0);
+  const isHorizontalSwipeRef = useRef<boolean | null>(null);
+  const swipeHapticFiredRef = useRef<boolean>(false);
+  const suppressClickRef = useRef<boolean>(false);
+
+  const resetSwipeState = useCallback((animate: boolean) => {
+    const surface = rowSurfaceRef.current;
+    if (surface) {
+      surface.style.transition = animate
+        ? "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)"
+        : "none";
+      surface.style.transform = "translate3d(0, 0, 0)";
+      surface.style.backgroundColor = "";
+      surface.style.willChange = animate ? "auto" : "transform";
+    }
+    if (leftActionRef.current) {
+      leftActionRef.current.style.transition = animate ? "opacity 160ms ease-out" : "none";
+      leftActionRef.current.style.opacity = "0";
+    }
+    if (rightActionRef.current) {
+      rightActionRef.current.style.transition = animate ? "opacity 160ms ease-out" : "none";
+      rightActionRef.current.style.opacity = "0";
+    }
+  }, []);
+
+  const handleRowTouchStart = useCallback(
+    (e: TouchEvent<HTMLDivElement>) => {
+      playerController.warmTrack(track);
+      if (!isMobileDevice || isSelectionActive || e.touches.length === 0) return;
+      touchStartXRef.current = e.touches[0].clientX;
+      touchStartYRef.current = e.touches[0].clientY;
+      currentOffsetRef.current = 0;
+      isHorizontalSwipeRef.current = null;
+      swipeHapticFiredRef.current = false;
+      if (rowSurfaceRef.current) {
+        rowSurfaceRef.current.style.transition = "none";
+        rowSurfaceRef.current.style.willChange = "transform";
+      }
+    },
+    [track, isSelectionActive],
+  );
+
+  const handleRowTouchMove = useCallback((e: TouchEvent<HTMLDivElement>) => {
+    if (!isMobileDevice || touchStartXRef.current === null || touchStartYRef.current === null) return;
+    if (e.touches.length === 0) return;
+
+    const deltaX = e.touches[0].clientX - touchStartXRef.current;
+    const deltaY = e.touches[0].clientY - touchStartYRef.current;
+
+    if (isHorizontalSwipeRef.current === null) {
+      if (Math.abs(deltaX) > 10 && Math.abs(deltaX) > Math.abs(deltaY) + 4) {
+        isHorizontalSwipeRef.current = true;
+        if (rowSurfaceRef.current) {
+          rowSurfaceRef.current.style.backgroundColor = "#111116";
+        }
+      } else if (Math.abs(deltaY) > 8) {
+        isHorizontalSwipeRef.current = false;
+        return;
+      } else {
+        return;
+      }
+    }
+
+    if (isHorizontalSwipeRef.current !== true) return;
+
+    // Damp past 64px threshold and clamp strictly to ±96px
+    const sign = deltaX < 0 ? -1 : 1;
+    const abs = Math.abs(deltaX);
+    const dampedAbs = abs <= 64 ? abs : Math.min(96, 64 + (abs - 64) * 0.35);
+    const clamped = sign * dampedAbs;
+    currentOffsetRef.current = clamped;
+
+    if (dampedAbs >= 64 && !swipeHapticFiredRef.current) {
+      swipeHapticFiredRef.current = true;
+      triggerLightHaptic();
+    }
+
+    if (rowSurfaceRef.current) {
+      rowSurfaceRef.current.style.transform = `translate3d(${clamped}px, 0, 0)`;
+    }
+
+    if (clamped > 0) {
+      if (leftActionRef.current) {
+        leftActionRef.current.style.transition = "none";
+        leftActionRef.current.style.opacity = String(Math.min(1, Math.max(0.15, clamped / 64)));
+      }
+      if (rightActionRef.current) {
+        rightActionRef.current.style.transition = "none";
+        rightActionRef.current.style.opacity = "0";
+      }
+    } else if (clamped < 0) {
+      if (rightActionRef.current) {
+        rightActionRef.current.style.transition = "none";
+        rightActionRef.current.style.opacity = String(Math.min(1, Math.max(0.15, Math.abs(clamped) / 64)));
+      }
+      if (leftActionRef.current) {
+        leftActionRef.current.style.transition = "none";
+        leftActionRef.current.style.opacity = "0";
+      }
+    }
+  }, []);
+
+  const handleRowTouchEnd = useCallback(() => {
+    if (!isMobileDevice || touchStartXRef.current === null) return;
+    const offset = currentOffsetRef.current;
+    const isHorizontal = isHorizontalSwipeRef.current;
+    const hapticFired = swipeHapticFiredRef.current;
+
+    touchStartXRef.current = null;
+    touchStartYRef.current = null;
+    currentOffsetRef.current = 0;
+    isHorizontalSwipeRef.current = null;
+    swipeHapticFiredRef.current = false;
+
+    if (isHorizontal) {
+      suppressClickRef.current = true;
+      window.setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 350);
+
+      if (offset >= 64) {
+        if (!hapticFired) triggerLightHaptic();
+        playerController.playNext(track);
+      } else if (offset <= -64) {
+        if (!hapticFired) triggerLightHaptic();
+        void handlersRef.current.toggleTrackLike(track);
+      }
+    }
+
+    resetSwipeState(true);
+  }, [track, resetSwipeState]);
+
+  const handleRowTouchCancel = useCallback(() => {
+    if (!isMobileDevice || touchStartXRef.current === null) return;
+    touchStartXRef.current = null;
+    touchStartYRef.current = null;
+    currentOffsetRef.current = 0;
+    isHorizontalSwipeRef.current = null;
+    swipeHapticFiredRef.current = false;
+    resetSwipeState(true);
+  }, [resetSwipeState]);
 
   const lastSelectTimeRef = useRef(0);
   const handleSelect = useCallback(
     (event: MouseEvent<HTMLElement>) => {
+      if (suppressClickRef.current) {
+        suppressClickRef.current = false;
+        return;
+      }
       const now = Date.now();
       if (now - lastSelectTimeRef.current < 450) return;
       lastSelectTimeRef.current = now;
@@ -424,36 +582,8 @@ export const TrackRow = memo(function TrackRow({
      and must keep their play-on-hover glyph rather than gain a checkbox that does nothing. */
   const canSelect = Boolean(onToggleSelected);
 
-  return (
-    <div
-      {...(buttonProps as React.HTMLAttributes<HTMLDivElement>)}
-      role="button"
-      tabIndex={0}
-      onClick={handleSelect}
-      onKeyDown={(event) => {
-        if (event.target !== event.currentTarget) return;
-        if (event.key !== "Enter" && event.key !== " ") return;
-        event.preventDefault();
-        handleSelect(event as unknown as MouseEvent<HTMLElement>);
-      }}
-      onMouseEnter={() => playerController.warmTrack(track)}
-      onTouchStart={() => playerController.warmTrack(track)}
-      /* Kept conditional: whether the prop was supplied still decides whether a handler is
-         attached at all, only its identity is ignored. */
-      onContextMenu={onContextMenu ? handleContextMenu : undefined}
-      aria-current={isCurrent ? "true" : undefined}
-      className={cn(
-        "group/row relative flex w-full cursor-pointer items-center gap-2.5 sm:gap-3 px-3 py-2 sm:px-3.5 sm:py-2.5 text-left rounded-xl sm:rounded-2xl [content-visibility:auto] [contain-intrinsic-size:auto_58px]",
-        "border transition-[transform,opacity,background-color,border-color] duration-100 ease-out active:scale-[0.985] active:opacity-85 focus-visible:outline-none focus-visible:ring-2",
-        "focus-visible:ring-inset focus-visible:ring-ring select-none shadow-xs",
-        isCurrent
-          ? "bg-primary/[0.10] border-primary/35 shadow-[0_4px_16px_rgba(255,40,70,0.12)] ring-1 ring-primary/20"
-          : isSelected
-            ? "bg-primary/[0.15] border-primary/40 shadow-sm"
-            : "bg-white/[0.035] border-white/[0.06] hover:bg-white/[0.07] hover:border-white/[0.12]",
-        className,
-      )}
-    >
+  const rowContent = (
+    <>
       {children}
 
       {/* While a selection is open the index column becomes a checkbox. It replaces the
@@ -669,6 +799,91 @@ export const TrackRow = memo(function TrackRow({
       {isCurrent ? (
         <span className="sr-only">{isPlaying ? "Now playing" : "Paused"}</span>
       ) : null}
+    </>
+  );
+
+  const rowClassName = cn(
+    "group/row relative flex w-full cursor-pointer items-center gap-2.5 sm:gap-3 px-3 py-2 sm:px-3.5 sm:py-2.5 text-left rounded-xl sm:rounded-2xl",
+    !isMobileDevice && "[content-visibility:auto] [contain-intrinsic-size:auto_58px]",
+    "border transition-[transform,opacity,background-color,border-color] duration-100 ease-out active:scale-[0.985] active:opacity-85 focus-visible:outline-none focus-visible:ring-2",
+    "focus-visible:ring-inset focus-visible:ring-ring select-none shadow-xs",
+    isCurrent
+      ? "bg-primary/[0.10] border-primary/35 shadow-[0_4px_16px_rgba(255,40,70,0.12)] ring-1 ring-primary/20"
+      : isSelected
+        ? "bg-primary/[0.15] border-primary/40 shadow-sm"
+        : "bg-white/[0.035] border-white/[0.06] hover:bg-white/[0.07] hover:border-white/[0.12]",
+    className,
+  );
+
+  if (!isMobileDevice) {
+    return (
+      <div
+        {...(buttonProps as React.HTMLAttributes<HTMLDivElement>)}
+        role="button"
+        tabIndex={0}
+        onClick={handleSelect}
+        onKeyDown={(event) => {
+          if (event.target !== event.currentTarget) return;
+          if (event.key !== "Enter" && event.key !== " ") return;
+          event.preventDefault();
+          handleSelect(event as unknown as MouseEvent<HTMLElement>);
+        }}
+        onMouseEnter={() => playerController.warmTrack(track)}
+        onTouchStart={() => playerController.warmTrack(track)}
+        onContextMenu={onContextMenu ? handleContextMenu : undefined}
+        aria-current={isCurrent ? "true" : undefined}
+        className={rowClassName}
+      >
+        {rowContent}
+      </div>
+    );
+  }
+
+  return (
+    <div className="relative overflow-hidden rounded-xl sm:rounded-2xl touch-pan-y [content-visibility:auto] [contain-intrinsic-size:auto_58px]">
+      {/* Swipe Right Action Strip: Play Next */}
+      <div
+        ref={leftActionRef}
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-y-0 left-0 flex w-28 items-center justify-start gap-1.5 bg-emerald-600/95 pl-3.5 text-xs font-semibold text-white opacity-0"
+      >
+        <ListIcon size={17} />
+        <span>Play Next</span>
+      </div>
+
+      {/* Swipe Left Action Strip: Like / Unlike */}
+      <div
+        ref={rightActionRef}
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-y-0 right-0 flex w-28 items-center justify-end gap-1.5 bg-rose-600/95 pr-3.5 text-xs font-semibold text-white opacity-0"
+      >
+        <span>{isLiked ? "Unlike" : "Like"}</span>
+        {isLiked ? <HeartActiveIcon size={17} /> : <HeartIcon size={17} />}
+      </div>
+
+      <div
+        {...(buttonProps as React.HTMLAttributes<HTMLDivElement>)}
+        ref={rowSurfaceRef}
+        role="button"
+        tabIndex={0}
+        onClick={handleSelect}
+        onKeyDown={(event) => {
+          if (event.target !== event.currentTarget) return;
+          if (event.key !== "Enter" && event.key !== " ") return;
+          event.preventDefault();
+          handleSelect(event as unknown as MouseEvent<HTMLElement>);
+        }}
+        onMouseEnter={() => playerController.warmTrack(track)}
+        onTouchStart={handleRowTouchStart}
+        onTouchMove={handleRowTouchMove}
+        onTouchEnd={handleRowTouchEnd}
+        onTouchCancel={handleRowTouchCancel}
+        onContextMenu={onContextMenu ? handleContextMenu : undefined}
+        aria-current={isCurrent ? "true" : undefined}
+        className={cn(rowClassName, "relative z-10 transform-gpu")}
+      >
+        {rowContent}
+      </div>
     </div>
   );
 }, propsEqualIgnoringHandlers);

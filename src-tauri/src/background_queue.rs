@@ -286,6 +286,24 @@ impl BackgroundQueueManager {
         }
     }
 
+    pub(crate) fn pause_for_sleep_timer(&self, app: &AppHandle, pos_sec: f64) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.user_paused = true;
+            guard.last_known_playing = false;
+            guard.audio_generation = guard.audio_generation.saturating_add(1);
+            guard.js_transition_deadline = None;
+            guard.js_transition_started_gen = None;
+            guard.prewarm_in_flight_gen = None;
+            guard.prewarm_retry_after = None;
+            if let Some(track_id) = guard.current_track_id.clone() {
+                if let Some(track) = guard.tracks.iter().find(|t| t.track_id == track_id) {
+                    notify_platform_media(track, false, pos_sec.max(0.0).round() as i64, "paused");
+                }
+            }
+            emit_sync_state(app, &guard);
+        }
+    }
+
     pub(crate) fn on_js_prepare_track_switch(&self) {
         if let Ok(mut guard) = self.inner.lock() {
             guard.last_known_playing = false;
@@ -1241,7 +1259,7 @@ async fn resolve_and_load_native_track(
     }
 
     if let Ok(candidates) = resolve_direct_youtube_audio_candidates(&track.track_id).await {
-        for (url, mime_type, content_length) in candidates {
+        for (url, mime_type, content_length, loudness_db) in candidates {
             if !is_generation_current(inner, expected_seq) {
                 return None;
             }
@@ -1250,6 +1268,7 @@ async fn resolve_and_load_native_track(
                 mime_type,
                 cookie: None,
                 content_length,
+                loudness_db,
             };
             if let Ok(dur) = native_audio_load_verified_fallback(
                 app,
@@ -1788,6 +1807,12 @@ fn build_sync_state(guard: &BackgroundQueueInner, position_sec: f64) -> Backgrou
 fn emit_sync_state(app: &AppHandle, guard: &BackgroundQueueInner) {
     let payload = build_sync_state(guard, 0.0);
     let _ = app.emit("native-audio-sync-state", payload);
+}
+
+pub(crate) fn on_native_sleep_timer_fired(app: &AppHandle, pos_sec: f64) {
+    if let Some(manager) = app.try_state::<BackgroundQueueManager>() {
+        manager.pause_for_sleep_timer(app, pos_sec);
+    }
 }
 
 #[cfg(target_os = "android")]

@@ -28,6 +28,7 @@ import {
   SkipNextIcon,
   SkipPreviousIcon,
   TrashIcon,
+  WaveformIcon,
   YTSaveIcon,
 } from "@/ui/icons";
 import { SpinnerSteps } from "@/components/motion/loader";
@@ -67,6 +68,30 @@ import {
 import { usePreferredLyricsSourceId } from "../../../internal/lyricsSourcePreference";
 import { translateLines } from "../../../datasource/translate";
 import { useReduceMotion } from "../../settings/renderEffects";
+import { usePaperPcMode } from "../../settings/paperPcMode";
+import {
+  AUDIO_QUALITY_LABELS,
+  type AudioQuality,
+  setStreamingQuality,
+  useStreamingQuality,
+} from "../../../internal/audioQuality";
+import {
+  EQUALIZER_PRESETS,
+  activeEqualizerPreset,
+  isEqualizerAvailable,
+  isEqualizerFlat,
+  setEqualizer,
+  setEqualizerEnabled,
+  useEqualizer,
+  useEqualizerEnabled,
+} from "../../settings/equalizer";
+import {
+  AUDIO_EFFECT_PRESETS,
+  applyAudioEffectPreset,
+  resetAudioEffects,
+  setAudioEffects,
+  useAudioEffects,
+} from "../../settings/audioEffects";
 import {
   cancelDownload,
   getOfflineStatus,
@@ -517,6 +542,382 @@ const SleepTimerSheet = memo(function SleepTimerSheet({
   );
 });
 
+const QUALITY_OPTIONS: ReadonlyArray<AudioQuality> = ["high", "normal", "low"];
+
+function formatCodecLabel(mimeType?: string): string | null {
+  if (!mimeType) return null;
+  const lower = mimeType.toLowerCase();
+  if (lower.includes("opus")) return "OPUS";
+  if (lower.includes("mp4a") || lower.includes("aac")) return "AAC";
+  if (lower.includes("flac")) return "FLAC";
+  if (lower.includes("mpeg") || lower.includes("mp3")) return "MP3";
+  if (lower.includes("webm")) return "WEBM";
+  return null;
+}
+
+interface AudioSettingsSheetProps {
+  isOpen: boolean;
+  onClose: () => void;
+  onQualityChanged: (quality: AudioQuality) => void;
+}
+
+const AudioSettingsSheet = memo(function AudioSettingsSheet({
+  isOpen,
+  onClose,
+  onQualityChanged,
+}: AudioSettingsSheetProps) {
+  const [activeTab, setActiveTab] = useState<"audio" | "effects">("audio");
+  const streamingQuality = useStreamingQuality();
+  const eqEnabled = useEqualizerEnabled();
+  const eqSettings = useEqualizer();
+  const effects = useAudioEffects();
+  const eqAvailable = isEqualizerAvailable();
+  const activePreset = activeEqualizerPreset(eqSettings);
+
+  const stopTouch = (e: React.TouchEvent) => {
+    e.stopPropagation();
+  };
+
+  const handleQualitySelect = (quality: AudioQuality) => {
+    triggerLightHaptic();
+    setStreamingQuality(quality);
+    onQualityChanged(quality);
+  };
+
+  const handleToggleEq = () => {
+    triggerLightHaptic();
+    setEqualizerEnabled(!eqEnabled);
+  };
+
+  const handleSelectPreset = (presetSettings: (typeof EQUALIZER_PRESETS)[number]["settings"]) => {
+    triggerLightHaptic();
+    if (!eqEnabled) {
+      setEqualizerEnabled(true);
+    }
+    setEqualizer(presetSettings);
+  };
+
+  const handleSelectEffectPreset = (presetId: Exclude<typeof effects.preset, "custom">) => {
+    triggerLightHaptic();
+    applyAudioEffectPreset(presetId);
+  };
+
+  const isEffectsModified =
+    effects.preset !== "normal" ||
+    effects.speed !== 1.0 ||
+    (effects.reverbEnabled && effects.reverbMix > 0.001);
+
+  return (
+    <AnimatePresence>
+      {isOpen && (
+        <div
+          className="fixed inset-0 z-[80] flex flex-col justify-end"
+          onTouchStart={stopTouch}
+          onTouchMove={stopTouch}
+          onTouchEnd={stopTouch}
+          onTouchCancel={stopTouch}
+        >
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={onClose}
+            className="absolute inset-0 bg-black/60"
+          />
+
+          <motion.div
+            initial={{ y: "100%" }}
+            animate={{ y: 0 }}
+            exit={{ y: "100%" }}
+            transition={{ type: "spring", damping: 28, stiffness: 320 }}
+            onTouchStart={stopTouch}
+            onTouchMove={stopTouch}
+            onTouchEnd={stopTouch}
+            onTouchCancel={stopTouch}
+            className="relative z-10 flex flex-col rounded-t-3xl bg-[#1c1c1e] border-t border-white/10 px-5 pt-4 pb-8 shadow-2xl max-h-[84vh] overflow-y-auto overscroll-contain"
+          >
+            <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-white/30" />
+
+            <div className="flex items-center justify-between pb-3 border-b border-white/10">
+              <div className="flex items-center gap-2">
+                <WaveformIcon size={18} className="text-primary" />
+                <span className="text-base font-bold text-white">Audio & Effects</span>
+              </div>
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-full bg-white/10 hover:bg-white/20 px-3 py-1 text-xs font-semibold text-white/85 active:scale-95 transition-[transform,background-color]"
+              >
+                Done
+              </button>
+            </div>
+
+            {/* Tab Switcher */}
+            <div className="mt-3 grid grid-cols-2 gap-1 rounded-xl bg-white/[0.06] p-1 border border-white/10">
+              <button
+                type="button"
+                onClick={() => {
+                  triggerLightHaptic();
+                  setActiveTab("audio");
+                }}
+                className={cn(
+                  "rounded-lg py-1.5 text-xs font-semibold transition-[transform,background-color,color] active:scale-[0.98]",
+                  activeTab === "audio"
+                    ? "bg-white/18 text-white shadow-sm"
+                    : "text-white/60 hover:text-white/90",
+                )}
+              >
+                Quality & EQ
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  triggerLightHaptic();
+                  setActiveTab("effects");
+                }}
+                className={cn(
+                  "rounded-lg py-1.5 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-[transform,background-color,color] active:scale-[0.98]",
+                  activeTab === "effects"
+                    ? "bg-white/18 text-white shadow-sm"
+                    : "text-white/60 hover:text-white/90",
+                )}
+              >
+                <span>Sound Effects</span>
+                {isEffectsModified && (
+                  <span aria-hidden="true" className="size-1.5 rounded-full bg-primary" />
+                )}
+              </button>
+            </div>
+
+            {activeTab === "audio" ? (
+              <>
+                {/* Streaming Quality Section */}
+                <div className="pt-4">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-white/50">
+                    Streaming Quality
+                  </span>
+                  <div className="mt-2 flex flex-col gap-1.5">
+                    {QUALITY_OPTIONS.map((quality) => {
+                      const selected = streamingQuality === quality;
+                      return (
+                        <button
+                          key={quality}
+                          type="button"
+                          onClick={() => handleQualitySelect(quality)}
+                          className={cn(
+                            "flex items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-sm font-medium border transition-[transform,background-color,border-color,color] active:scale-[0.98]",
+                            selected
+                              ? "bg-primary/15 border-primary/40 text-white"
+                              : "bg-white/[0.04] border-white/[0.06] text-white/80 hover:bg-white/[0.08]",
+                          )}
+                        >
+                          <span>{AUDIO_QUALITY_LABELS[quality]}</span>
+                          {selected && <CheckIcon size={17} className="text-primary shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Equalizer Section */}
+                <div className="pt-5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-white/50">
+                      Equalizer
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleToggleEq}
+                      disabled={!eqAvailable}
+                      aria-pressed={eqEnabled}
+                      className={cn(
+                        "relative flex h-6 w-11 items-center rounded-full border transition-colors disabled:opacity-40",
+                        eqEnabled
+                          ? "bg-primary border-primary/80"
+                          : "bg-white/10 border-white/15",
+                      )}
+                      aria-label={eqEnabled ? "Disable equalizer" : "Enable equalizer"}
+                    >
+                      <span
+                        className={cn(
+                          "inline-block size-4 rounded-full bg-white shadow transition-transform duration-150",
+                          eqEnabled ? "translate-x-[22px]" : "translate-x-1",
+                        )}
+                      />
+                    </button>
+                  </div>
+
+                  {!eqAvailable ? (
+                    <p className="mt-2 text-xs text-white/45">
+                      Equalizer requires the native Rust audio engine.
+                    </p>
+                  ) : (
+                    <div className="mt-2.5 flex flex-wrap gap-2">
+                      {EQUALIZER_PRESETS.map((preset) => {
+                        const isActive = eqEnabled && activePreset?.name === preset.name;
+                        return (
+                          <button
+                            key={preset.name}
+                            type="button"
+                            onClick={() => handleSelectPreset(preset.settings)}
+                            className={cn(
+                              "rounded-full px-3.5 py-1.5 text-xs font-semibold border transition-[transform,background-color,border-color,color] active:scale-95",
+                              isActive
+                                ? "bg-primary text-primary-foreground border-primary"
+                                : "bg-white/[0.06] text-white/80 border-white/10 hover:bg-white/[0.12]",
+                            )}
+                          >
+                            {preset.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </>
+            ) : (
+              <div className="pt-4 flex flex-col gap-5">
+                {/* Effect Presets */}
+                <div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-white/50">
+                      Presets
+                    </span>
+                    {isEffectsModified && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          triggerLightHaptic();
+                          resetAudioEffects();
+                        }}
+                        className="text-[11px] font-semibold text-primary hover:underline"
+                      >
+                        Reset to Normal
+                      </button>
+                    )}
+                  </div>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {AUDIO_EFFECT_PRESETS.map((preset) => {
+                      const selected = effects.preset === preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => handleSelectEffectPreset(preset.id)}
+                          className={cn(
+                            "rounded-full px-3.5 py-1.5 text-xs font-semibold border transition-[transform,background-color,border-color,color] active:scale-95",
+                            selected
+                              ? "bg-primary text-primary-foreground border-primary"
+                              : "bg-white/[0.06] text-white/80 border-white/10 hover:bg-white/[0.12]",
+                          )}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Playback Speed Slider */}
+                <div className="flex flex-col gap-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-white/50">
+                      Playback Speed
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-bold tabular-nums text-white">
+                        {effects.speed.toFixed(2)}x
+                      </span>
+                      {effects.speed !== 1.0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            triggerLightHaptic();
+                            setAudioEffects({ speed: 1.0 });
+                          }}
+                          className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-semibold text-white/85 active:scale-95"
+                        >
+                          1.0x
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    min="0.5"
+                    max="2.0"
+                    step="0.05"
+                    value={effects.speed}
+                    onChange={(e) => setAudioEffects({ speed: parseFloat(e.target.value) })}
+                    className="w-full accent-primary cursor-pointer"
+                    aria-label="Playback speed"
+                  />
+                  <div className="flex justify-between text-[10px] text-white/40 tabular-nums">
+                    <span>0.50x</span>
+                    <span>1.00x</span>
+                    <span>2.00x</span>
+                  </div>
+                </div>
+
+                {/* Reverb Controls */}
+                <div className="flex flex-col gap-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-white/50">
+                      Reverb Mix
+                    </span>
+                    <span className="text-xs font-bold tabular-nums text-white">
+                      {effects.reverbEnabled ? `${Math.round(effects.reverbMix * 100)}%` : "Off"}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0"
+                    max="0.6"
+                    step="0.01"
+                    value={effects.reverbEnabled ? effects.reverbMix : 0}
+                    onChange={(e) => {
+                      const mix = parseFloat(e.target.value);
+                      setAudioEffects({ reverbEnabled: mix > 0.005, reverbMix: mix });
+                    }}
+                    disabled={!eqAvailable}
+                    className="w-full accent-primary cursor-pointer disabled:opacity-40"
+                    aria-label="Reverb mix"
+                  />
+
+                  <div className="flex items-center justify-between pt-1">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-white/50">
+                      Room Size
+                    </span>
+                    <span className="text-xs font-bold tabular-nums text-white">
+                      {Math.round(effects.roomSize * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0.2"
+                    max="0.9"
+                    step="0.01"
+                    value={effects.roomSize}
+                    onChange={(e) => setAudioEffects({ roomSize: parseFloat(e.target.value) })}
+                    disabled={!eqAvailable}
+                    className="w-full accent-primary cursor-pointer disabled:opacity-40"
+                    aria-label="Reverb room size"
+                  />
+                  {!eqAvailable && (
+                    <p className="text-xs text-white/45">
+                      Reverb DSP requires the native Rust audio engine.
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+          </motion.div>
+        </div>
+      )}
+    </AnimatePresence>
+  );
+});
+
 export function MobileNowPlayingModal({
   isOpen: propIsOpen,
   onClose: propOnClose,
@@ -610,7 +1011,16 @@ function MobileNowPlayingModalBody({
   const skipAnimationTimeoutRef = useRef<number | null>(null);
   const lastArtworkTapRef = useRef<{ time: number; side: "left" | "right" } | null>(null);
   const lastArtworkTouchTimeRef = useRef(0);
-  const artworkTouchStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
+  const artworkWrapperRef = useRef<HTMLDivElement | null>(null);
+  const artworkResetTimerRef = useRef<number | null>(null);
+  const artworkTouchStartRef = useRef<{
+    x: number;
+    y: number;
+    time: number;
+    axis: "none" | "horizontal" | "vertical";
+    dx: number;
+    hapticFired: boolean;
+  } | null>(null);
 
   const getSheetPxForState = useCallback((state: QueueSheetState) => {
     if (typeof window === "undefined") return 0;
@@ -719,6 +1129,32 @@ function MobileNowPlayingModalBody({
   const translationLang = useLyricsTranslationLang();
   const preferredLyricsSource = usePreferredLyricsSourceId();
   const reduceMotion = useReduceMotion();
+  const paperPcMode = usePaperPcMode();
+  const streamingQuality = useStreamingQuality();
+  const eqEnabled = useEqualizerEnabled();
+  const eqSettings = useEqualizer();
+  const audioEffects = useAudioEffects();
+  const [isDocumentHidden, setIsDocumentHidden] = useState(() =>
+    typeof document !== "undefined" ? document.hidden : false,
+  );
+
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      setIsDocumentHidden(document.hidden);
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      if (artworkResetTimerRef.current !== null) {
+        window.clearTimeout(artworkResetTimerRef.current);
+      }
+    };
+  }, []);
+
+  const isEqActive =
+    (isEqualizerAvailable() && eqEnabled && !isEqualizerFlat(eqSettings)) ||
+    audioEffects.speed !== 1.0 ||
+    (isEqualizerAvailable() && audioEffects.reverbEnabled && audioEffects.reverbMix > 0.001);
   const isPlaying = state.status === "playing";
   const isLoading = state.status === "loading";
   const isShuffle = state.shuffleEnabled;
@@ -744,6 +1180,21 @@ function MobileNowPlayingModalBody({
   // targeted read here, which is safe because download events also trigger a
   // re-render via the player state subscription when track changes.
   const downloadStatus = currentTrack ? getOfflineStatus(currentTrack.id) : "absent";
+  const activeCodec = formatCodecLabel(playerController.getActiveStreamMimeType());
+  const audioBadgeLabel =
+    downloadStatus === "ready"
+      ? "OFFLINE"
+      : currentTrack?.source === "local"
+        ? "LOCAL"
+        : (() => {
+            const tier =
+              streamingQuality === "high"
+                ? "HIGH"
+                : streamingQuality === "normal"
+                  ? "STANDARD"
+                  : "DATA SAVER";
+            return activeCodec ? `${tier} • ${activeCodec}` : tier;
+          })();
 
   // Calculate upcoming queue tracks (only compute when modal is actually open)
   const upcomingTracks = useMemo(() => {
@@ -1077,6 +1528,13 @@ function MobileNowPlayingModalBody({
   };
 
   const [isSleepTimerSheetOpen, setIsSleepTimerSheetOpen] = useState(false);
+  const [isAudioSheetOpen, setIsAudioSheetOpen] = useState(false);
+
+  const handleQualityChanged = useCallback((quality: AudioQuality) => {
+    const label =
+      quality === "high" ? "High" : quality === "normal" ? "Standard" : "Data Saver";
+    showToast(`Streaming quality: ${label}`);
+  }, []);
 
   const handleTimerSet = (minutes: number | null) => {
     if (minutes !== null) {
@@ -1339,9 +1797,37 @@ function MobileNowPlayingModalBody({
     }, 1100);
   }, []);
 
+  const resetArtworkTransform = useCallback((animate: boolean) => {
+    const el = artworkWrapperRef.current;
+    if (!el) return;
+    if (artworkResetTimerRef.current !== null) {
+      window.clearTimeout(artworkResetTimerRef.current);
+      artworkResetTimerRef.current = null;
+    }
+    el.style.transition = animate
+      ? "transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease-out"
+      : "none";
+    el.style.transform = "translate3d(0, 0, 0) scale(1)";
+    el.style.opacity = "1";
+    if (animate) {
+      artworkResetTimerRef.current = window.setTimeout(() => {
+        if (artworkWrapperRef.current) {
+          artworkWrapperRef.current.style.transition = "";
+          artworkWrapperRef.current.style.transform = "";
+          artworkWrapperRef.current.style.opacity = "";
+        }
+        artworkResetTimerRef.current = null;
+      }, 230);
+    }
+  }, []);
+
   const handleArtworkTouchStart = useCallback(
     (e: React.TouchEvent<HTMLDivElement>) => {
       e.stopPropagation();
+      if (artworkResetTimerRef.current !== null) {
+        window.clearTimeout(artworkResetTimerRef.current);
+        artworkResetTimerRef.current = null;
+      }
       if (e.touches.length === 2 && audioMode === "video" && isVideoFullscreen) {
         pinchActiveRef.current = true;
         artworkTouchStartRef.current = null;
@@ -1356,6 +1842,9 @@ function MobileNowPlayingModalBody({
         x: e.touches[0].clientX,
         y: e.touches[0].clientY,
         time: Date.now(),
+        axis: "none",
+        dx: 0,
+        hapticFired: false,
       };
     },
     [audioMode, isVideoFullscreen],
@@ -1388,9 +1877,59 @@ function MobileNowPlayingModalBody({
           pinchStartDistRef.current = dist;
           showZoomBadge("Original");
         }
+        return;
+      }
+
+      const touchState = artworkTouchStartRef.current;
+      if (!touchState || e.touches.length === 0 || pinchActiveRef.current) return;
+      // Disable horizontal artwork swipe while in video fullscreen or controls mode
+      const horizontalAllowed = !(audioMode === "video" && (isVideoFullscreen || showVideoControls));
+      if (!horizontalAllowed) return;
+
+      const deltaX = e.touches[0].clientX - touchState.x;
+      const deltaY = e.touches[0].clientY - touchState.y;
+
+      if (touchState.axis === "none") {
+        if (Math.abs(deltaX) > 10 && Math.abs(deltaX) > Math.abs(deltaY) + 4) {
+          touchState.axis = "horizontal";
+        } else if (Math.abs(deltaY) > 10 && Math.abs(deltaY) >= Math.abs(deltaX)) {
+          touchState.axis = "vertical";
+          return;
+        } else {
+          return;
+        }
+      }
+
+      if (touchState.axis !== "horizontal") return;
+
+      const sign = deltaX < 0 ? -1 : 1;
+      const abs = Math.abs(deltaX);
+      const dampedAbs = abs <= 88 ? abs : Math.min(120, 88 + (abs - 88) * 0.35);
+      const dx = sign * dampedAbs;
+      touchState.dx = dx;
+
+      if (dampedAbs >= 64 && !touchState.hapticFired) {
+        touchState.hapticFired = true;
+        triggerLightHaptic();
+      }
+
+      const el = artworkWrapperRef.current;
+      if (el) {
+        el.style.transition = "none";
+        el.style.transform = `translate3d(${dx}px, 0, 0) scale(${1 - Math.abs(dx) / 1400})`;
+        el.style.opacity = String(Math.max(0.65, 1 - Math.abs(dx) / 420));
       }
     },
-    [audioMode, isVideoFullscreen, isVideoZoomedFill, showZoomBadge],
+    [audioMode, isVideoFullscreen, isVideoZoomedFill, showVideoControls, showZoomBadge],
+  );
+
+  const handleArtworkTouchCancel = useCallback(
+    (e: React.TouchEvent<HTMLDivElement>) => {
+      e.stopPropagation();
+      artworkTouchStartRef.current = null;
+      resetArtworkTransform(true);
+    },
+    [resetArtworkTransform],
   );
 
   const handleArtworkTouchEnd = useCallback(
@@ -1411,10 +1950,42 @@ function MobileNowPlayingModalBody({
       if (!artworkTouchStartRef.current || e.changedTouches.length === 0) return;
 
       const touch = e.changedTouches[0];
-      const deltaX = touch.clientX - artworkTouchStartRef.current.x;
-      const deltaY = touch.clientY - artworkTouchStartRef.current.y;
-      const duration = Date.now() - artworkTouchStartRef.current.time;
+      const { x, y, time, axis, dx, hapticFired } = artworkTouchStartRef.current;
+      const deltaX = touch.clientX - x;
+      const deltaY = touch.clientY - y;
+      const duration = Date.now() - time;
       artworkTouchStartRef.current = null;
+
+      // 0. Horizontal Swipe on Artwork (Next / Prev):
+      if (axis === "horizontal") {
+        const velocity = Math.abs(deltaX) / Math.max(1, duration);
+        const shouldCommit =
+          Math.abs(dx) >= 64 || (Math.abs(dx) >= 32 && velocity >= 0.45 && duration < 280);
+        if (shouldCommit) {
+          if (!hapticFired) triggerLightHaptic();
+          const isNext = dx < 0;
+          const el = artworkWrapperRef.current;
+          if (el) {
+            el.style.transition = "transform 120ms ease-out, opacity 120ms ease-out";
+            el.style.transform = `translate3d(${isNext ? -96 : 96}px, 0, 0) scale(0.93)`;
+            el.style.opacity = "0.55";
+          }
+          if (artworkResetTimerRef.current !== null) {
+            window.clearTimeout(artworkResetTimerRef.current);
+          }
+          artworkResetTimerRef.current = window.setTimeout(() => {
+            if (isNext) {
+              void playerController.skipToNext();
+            } else {
+              void playerController.skipToPrevious();
+            }
+            resetArtworkTransform(true);
+          }, 120);
+          return;
+        }
+        resetArtworkTransform(true);
+        return;
+      }
 
       // 1. Vertical Swipe on Poster:
       if (Math.abs(deltaY) > 28 && Math.abs(deltaY) > Math.abs(deltaX)) {
@@ -1448,7 +2019,7 @@ function MobileNowPlayingModalBody({
         triggerDoubleTap(side);
       }
     },
-    [queueSheetState, onClose, triggerDoubleTap],
+    [queueSheetState, onClose, triggerDoubleTap, resetArtworkTransform],
   );
 
   // Mouse fallback for double-click on desktop
@@ -1979,6 +2550,24 @@ function MobileNowPlayingModalBody({
                   }}
                 />
               )}
+              {!paperPcMode && (
+                <>
+                  <div
+                    aria-hidden="true"
+                    className={cn(
+                      "ambient-mesh-layer ambient-mesh-a absolute -inset-12 -z-[15] pointer-events-none",
+                      (isDocumentHidden || reduceMotion) && "ambient-mesh-paused",
+                    )}
+                  />
+                  <div
+                    aria-hidden="true"
+                    className={cn(
+                      "ambient-mesh-layer ambient-mesh-b absolute -inset-12 -z-[15] pointer-events-none",
+                      (isDocumentHidden || reduceMotion) && "ambient-mesh-paused",
+                    )}
+                  />
+                </>
+              )}
               <div className="absolute inset-0 -z-10 pointer-events-none bg-gradient-to-b from-black/35 via-[#0a0a0a]/45 to-[#050505]/85" />
             </>
           )}
@@ -2082,10 +2671,12 @@ function MobileNowPlayingModalBody({
                   {/* Contained Artwork / Video Stage (YouTube Music Style with Double-Tap 5s Skip) */}
                   <div className="relative flex flex-1 items-center justify-center px-6 py-2 min-h-0">
                     <div
+                      ref={artworkWrapperRef}
                       onClick={handleArtworkClick}
                       onTouchStart={handleArtworkTouchStart}
                       onTouchMove={handleArtworkTouchMove}
                       onTouchEnd={handleArtworkTouchEnd}
+                      onTouchCancel={handleArtworkTouchCancel}
                       className={cn(
                         "select-none cursor-pointer bg-black overflow-hidden",
                         audioMode !== "video" && "transition-[transform,opacity,background-color,border-color,color] duration-200",
@@ -2363,21 +2954,54 @@ function MobileNowPlayingModalBody({
 
                   {/* Metadata & Controls Container (Systematic YT Music Structure) */}
                   <div className="shrink-0 flex flex-col gap-3 px-6 pb-2">
-                    {/* Song Title & Artist */}
-                    <div className="flex flex-col min-w-0">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <h2 className="truncate text-[22px] leading-tight font-bold tracking-tight text-white drop-shadow-sm">
-                          {currentTrack?.title || "No track playing"}
-                        </h2>
-                        <ChevronRightIcon size={18} className="text-white/60 shrink-0" />
+                    {/* Song Title, Artist & Audio Quality Micro-Badge */}
+                    <div className="flex items-start justify-between gap-3 min-w-0">
+                      <div className="flex flex-col min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <h2 className="truncate text-[22px] leading-tight font-bold tracking-tight text-white drop-shadow-sm">
+                            {currentTrack?.title || "No track playing"}
+                          </h2>
+                          <ChevronRightIcon size={18} className="text-white/60 shrink-0" />
+                        </div>
+                        <div className="mt-1 flex items-center min-w-0">
+                          {renderClickableArtists(
+                            currentTrack,
+                            "flex flex-wrap items-center gap-y-0.5 max-h-[2.75rem] overflow-hidden text-sm font-medium text-white/75 leading-snug",
+                            "truncate text-sm font-normal text-white/70",
+                          )}
+                        </div>
                       </div>
-                      <div className="mt-1 flex items-center min-w-0">
-                        {renderClickableArtists(
-                          currentTrack,
-                          "flex flex-wrap items-center gap-y-0.5 max-h-[2.75rem] overflow-hidden text-sm font-medium text-white/75 leading-snug",
-                          "truncate text-sm font-normal text-white/70",
-                        )}
-                      </div>
+
+                      {currentTrack && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            triggerLightHaptic();
+                            setIsAudioSheetOpen(true);
+                          }}
+                          onTouchStart={(e) => e.stopPropagation()}
+                          onTouchMove={(e) => e.stopPropagation()}
+                          onTouchEnd={(e) => e.stopPropagation()}
+                          aria-label={`Audio quality: ${audioBadgeLabel}. Tap to change quality or equalizer`}
+                          className={cn(
+                            "mt-1 shrink-0 inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-bold tracking-wider uppercase active:scale-95 transition-[transform,background-color,border-color,color]",
+                            downloadStatus === "ready"
+                              ? "bg-emerald-500/15 border-emerald-400/30 text-emerald-300"
+                              : currentTrack.source === "local"
+                                ? "bg-sky-500/15 border-sky-400/30 text-sky-200"
+                                : "bg-white/[0.10] border-white/15 text-white/85 hover:bg-white/[0.16]",
+                          )}
+                        >
+                          {isEqActive && (
+                            <span
+                              aria-hidden="true"
+                              className="size-1.5 rounded-full bg-primary"
+                            />
+                          )}
+                          <span>{audioBadgeLabel}</span>
+                        </button>
+                      )}
                     </div>
 
                     {/* ACTION PILLS ROW (Like/Dislike, Lyrics, Save, Share, Download) */}
@@ -3182,6 +3806,13 @@ function MobileNowPlayingModalBody({
           isOpen={isSleepTimerSheetOpen}
           onClose={() => setIsSleepTimerSheetOpen(false)}
           onTimerSet={handleTimerSet}
+        />
+
+        {/* Quick Audio Quality & Equalizer Sheet */}
+        <AudioSettingsSheet
+          isOpen={isAudioSheetOpen}
+          onClose={() => setIsAudioSheetOpen(false)}
+          onQualityChanged={handleQualityChanged}
         />
     </>
   );

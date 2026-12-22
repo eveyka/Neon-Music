@@ -6,7 +6,7 @@ export type { QueueContext } from "./PlayerController";
 import { PlayerController, type PlayerSession, type PlayerState } from "./PlayerController";
 import { SearchController } from "./SearchController";
 import { TabManager } from "./TabManager";
-import { setResolveStreamListener, setSyncListener } from "./rustAudio";
+import { setResolveStreamListener, setSleepTimerFiredListener, setSyncListener } from "./rustAudio";
 import { loadAppSession } from "./appSession";
 import { readSessionRestoreEnabled } from "../ui/settings/sessionRestore";
 import {
@@ -91,6 +91,7 @@ type PlayerControllerMethod =
   | "skipToPrevious"
   | "getCurrentTime"
   | "getDuration"
+  | "getActiveStreamMimeType"
   | "getVolume"
   | "isMuted"
   | "toggleMute"
@@ -191,6 +192,7 @@ class ActivePlayerController implements PlayerControllerActions {
   skipToPrevious = () => tabManager.getActivePlayer().skipToPrevious();
   getCurrentTime = () => tabManager.getActivePlayer().getCurrentTime();
   getDuration = () => tabManager.getActivePlayer().getDuration();
+  getActiveStreamMimeType = () => tabManager.getActivePlayer().getActiveStreamMimeType();
   getVolume = () => tabManager.getActivePlayer().getVolume();
   isMuted = () => tabManager.getActivePlayer().isMuted();
   toggleMute = async () => {
@@ -275,6 +277,9 @@ if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
   });
   setResolveStreamListener((req) => {
     void tabManager.getActivePlayer().handleNativeResolveStream(req);
+  });
+  setSleepTimerFiredListener(() => {
+    tabManager.getActivePlayer().handleNativeSleepTimerFired();
   });
   if (typeof document !== "undefined") {
     let lastHiddenAt = document.hidden ? Date.now() : 0;

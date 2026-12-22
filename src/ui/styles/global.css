@@ -352,6 +352,11 @@ html[data-paper-pc] {
   .animate-marquee-vertical {
     animation: none !important;
   }
+
+  .ambient-mesh-layer {
+    animation: none !important;
+    opacity: 0.16;
+  }
 }
 
 /*
@@ -728,6 +733,57 @@ img {
 [data-mobile] .overflow-y-auto {
   -webkit-overflow-scrolling: touch;
   overscroll-behavior-y: contain;
+}
+
+/* ── Subtle Animated Ambient Mesh (Mobile Now Playing) ─────────────── */
+@keyframes ambient-mesh-drift-a {
+  0% {
+    transform: translate3d(-8%, -6%, 0) scale(1);
+  }
+  100% {
+    transform: translate3d(10%, 8%, 0) scale(1.18);
+  }
+}
+
+@keyframes ambient-mesh-drift-b {
+  0% {
+    transform: translate3d(8%, 10%, 0) scale(1.12);
+  }
+  100% {
+    transform: translate3d(-10%, -8%, 0) scale(0.96);
+  }
+}
+
+.ambient-mesh-layer {
+  will-change: transform;
+  backface-visibility: hidden;
+}
+
+.ambient-mesh-a {
+  background: radial-gradient(
+    circle at 30% 28%,
+    color-mix(in oklab, var(--ambient-artwork-color) 42%, transparent) 0%,
+    transparent 62%
+  );
+  animation: ambient-mesh-drift-a 22s ease-in-out infinite alternate;
+}
+
+.ambient-mesh-b {
+  background: radial-gradient(
+    circle at 72% 72%,
+    color-mix(in oklab, var(--ambient-artwork-color) 32%, transparent) 0%,
+    transparent 58%
+  );
+  animation: ambient-mesh-drift-b 28s ease-in-out infinite alternate;
+}
+
+.ambient-mesh-paused {
+  animation-play-state: paused !important;
+}
+
+html[data-paper-pc] .ambient-mesh-layer {
+  display: none;
+  animation: none !important;
 }
 [data-page-scroll-root] {
   -webkit-overflow-scrolling: touch;

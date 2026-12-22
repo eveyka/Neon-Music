@@ -22,6 +22,10 @@ import {
   useEqualizerEnabled,
 } from "../settings/equalizer";
 import {
+  setLoudnessNormalizationEnabled,
+  useLoudnessNormalization,
+} from "../settings/loudnessNormalization";
+import {
   MAX_CROSSFADE_SEC,
   setCrossfadeSec,
   setGaplessEnabled,
@@ -924,6 +928,7 @@ export function SettingsPage({
   const miniPlayerHoverAction = useMiniPlayerHoverAction();
   const sidebarMode = useSidebarMode();
   const audioEngineMode = useAudioEngineMode();
+  const loudnessNormalization = useLoudnessNormalization();
   const authenticatedStreaming = useAuthenticatedStreaming();
   const youtubeScrobbling = useYouTubeScrobbling();
   const preferredLyricsSource = usePreferredLyricsSourceId();
@@ -2491,6 +2496,13 @@ export function SettingsPage({
             {!isMobile && <OutputDeviceSetting engineMode={audioEngineMode} />}
 
             <EqualizerSettings engineMode={audioEngineMode} />
+
+            <SettingToggle
+              title="Audio Normalization (Auto-Volume)"
+              description="Levels track volumes to YouTube's target loudness so loud songs do not blast and quiet ones stay clear. Requires the Rust audio engine."
+              checked={loudnessNormalization}
+              onCheckedChange={setLoudnessNormalizationEnabled}
+            />
 
             {isAndroid && <AndroidBatteryOptimizationRow />}
 
