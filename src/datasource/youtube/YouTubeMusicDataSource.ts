@@ -5622,47 +5622,178 @@ export class YouTubeMusicDataSource extends DataSource {
     const shelfPlaylists = fromShelf(response.playlists, (item) => this.toPlaylist(item));
     const officialSongIds = new Set(shelfTracks.map((track) => track.id));
 
-    // Extract YouTube Music's official Top Result card (response.top_result / MusicCardShelf)
+    // Extract YouTube Music's official Top Result card from response.contents (MusicCardShelf).
+    // Never touch response.page.contents.find — page.contents is a non-array TabbedSearchResults object.
     let topResult: SearchResults["topResult"] = undefined;
-    const rawAny = response as unknown as {
-      top_result?: unknown;
-      page?: { contents?: Array<Record<string, unknown>> };
-    };
-    const cardShelf =
-      rawAny.top_result ??
-      rawAny.page?.contents?.find(
+    try {
+      const topLevelContents = Array.isArray(response.contents)
+        ? (response.contents as unknown as Array<Record<string, unknown>>)
+        : [];
+      const cardShelf = topLevelContents.find(
         (c) => c && (c.type === "MusicCardShelf" || c.constructor?.name === "MusicCardShelf"),
       );
-    if (cardShelf && typeof cardShelf === "object") {
-      const topCandidates = this.collectMusicItems(
-        cardShelf,
-        new Set(["artist", "song", "video", "album", "playlist"]),
-      );
-      const firstTop = topCandidates[0] ?? (cardShelf as MusicItem);
-      if (firstTop.item_type === "artist") {
-        const mapped = this.toArtist(firstTop);
-        if (mapped) topResult = { kind: "artist", item: mapped };
-      } else if (firstTop.item_type === "album") {
-        const mapped = this.toAlbum(firstTop);
-        if (mapped) topResult = { kind: "album", item: mapped };
-      } else if (firstTop.item_type === "playlist") {
-        const mapped = this.toPlaylist(firstTop);
-        if (mapped) {
-          topResult = {
-            kind: "playlist",
-            item: {
-              ...mapped,
-              isSaved: libraryPlaylistIds.has(mapped.id.replace(/^VL/, "")),
-            },
-          };
+
+      if (cardShelf && typeof cardShelf === "object") {
+        const readCardText = (value: unknown): string => {
+          if (typeof value === "string") return value.trim();
+          if (value && typeof value === "object") {
+            const record = value as { text?: unknown; toString?: () => string };
+            if (typeof record.text === "string" && record.text.trim()) return record.text.trim();
+            if (typeof record.toString === "function") {
+              const str = record.toString();
+              if (str && str !== "[object Object]") return str.trim();
+            }
+          }
+          return "";
+        };
+
+        const readCardArtwork = (thumb: unknown): string | undefined => {
+          if (!thumb) return undefined;
+          if (Array.isArray(thumb)) {
+            const last = thumb[thumb.length - 1] as { url?: unknown } | undefined;
+            const first = thumb[0] as { url?: unknown } | undefined;
+            const url = typeof last?.url === "string" ? last.url : typeof first?.url === "string" ? first.url : undefined;
+            return url?.trim() || undefined;
+          }
+          if (typeof thumb === "object") {
+            const t = thumb as { contents?: unknown; thumbnail?: unknown; url?: unknown };
+            if (typeof t.url === "string" && t.url.trim()) return t.url.trim();
+            return readCardArtwork(t.contents) ?? readCardArtwork(t.thumbnail);
+          }
+          return undefined;
+        };
+
+        const cardTitle = readCardText(cardShelf.title);
+        const cardSubtitle = readCardText(cardShelf.subtitle);
+        const subtitleParts = cardSubtitle
+          .split(/[•·]/)
+          .map((part) => part.trim())
+          .filter(Boolean);
+        const typeWords = new Set(["song", "video", "artist", "album", "single", "ep", "playlist", "podcast", "episode"]);
+        const cardArtist =
+          subtitleParts.find((part) => !typeWords.has(part.toLowerCase()) && !/\b(views?|plays?|subscribers?|monthly|listeners?|songs?|\d+:\d+)\b/i.test(part))
+          ?? "";
+        const cardArtwork = readCardArtwork(cardShelf.thumbnail);
+
+        const onTap = cardShelf.on_tap as
+          | { payload?: { videoId?: unknown; browseId?: unknown } }
+          | undefined;
+        const videoId = typeof onTap?.payload?.videoId === "string" ? onTap.payload.videoId : undefined;
+        const browseId = typeof onTap?.payload?.browseId === "string" ? onTap.payload.browseId : undefined;
+
+        if (videoId && isVideoId(videoId)) {
+          const existingTrack =
+            shelfTracks.find((t) => t.id === videoId) ??
+            fallbackItems
+              .filter((item) => item.item_type === "song" || item.item_type === "video")
+              .map((item) => this.toTrack(item))
+              .find((t): t is Track => Boolean(t && t.id === videoId));
+          const track: Track | null = existingTrack
+            ? existingTrack
+            : cardTitle
+              ? {
+                  id: videoId,
+                  source: "youtube",
+                  title: cardTitle,
+                  artist: cardArtist || cardSubtitle || "Unknown artist",
+                  artworkUrl: cardArtwork ?? getVideoArtworkFallback(videoId),
+                }
+              : null;
+          if (track) {
+            officialSongIds.add(track.id);
+            topResult = { kind: "track", item: track };
+          }
+        } else if (browseId) {
+          const mappedCardArtists = artistCardItems
+            .map((item) => this.toArtist(item))
+            .filter((item): item is Artist => Boolean(item));
+          const existingArtist =
+            shelfArtists.find((a) => a.id === browseId) ??
+            mappedCardArtists.find((a) => a.id === browseId);
+          const existingAlbum = shelfAlbums.find((a) => a.id === browseId);
+          const existingPlaylist = shelfPlaylists.find(
+            (p) => p.id === browseId || p.id.replace(/^VL/, "") === browseId.replace(/^VL/, ""),
+          );
+
+          if (existingArtist || /^UC|^MPLA/i.test(browseId)) {
+            const artist: Artist | null = existingArtist
+              ? existingArtist
+              : cardTitle
+                ? { id: browseId, name: cardTitle, artworkUrl: cardArtwork }
+                : null;
+            if (artist) topResult = { kind: "artist", item: artist };
+          } else if (existingAlbum || /^MPREb_|^OLAK/i.test(browseId)) {
+            const album: Album | null = existingAlbum
+              ? existingAlbum
+              : cardTitle
+                ? {
+                    id: browseId,
+                    title: cardTitle,
+                    artist: cardArtist || "Unknown artist",
+                    artworkUrl: cardArtwork,
+                  }
+                : null;
+            if (album) topResult = { kind: "album", item: album };
+          } else if (existingPlaylist || /^VL|^PL|^RD/i.test(browseId)) {
+            const playlist: Playlist | null = existingPlaylist
+              ? existingPlaylist
+              : cardTitle
+                ? {
+                    id: browseId,
+                    title: cardTitle,
+                    owner: cardArtist || "YouTube Music playlist",
+                    artworkUrl: cardArtwork,
+                    isSaved: false,
+                  }
+                : null;
+            if (playlist) {
+              topResult = {
+                kind: "playlist",
+                item: {
+                  ...playlist,
+                  isSaved: libraryPlaylistIds.has(playlist.id.replace(/^VL/, "")),
+                },
+              };
+            }
+          }
         }
-      } else if (firstTop.item_type === "song" || firstTop.item_type === "video") {
-        const mapped = this.toTrack(firstTop);
-        if (mapped) {
-          if (firstTop.item_type === "song") officialSongIds.add(mapped.id);
-          topResult = { kind: "track", item: mapped };
+
+        if (!topResult) {
+          const topCandidates = this.collectMusicItems(
+            cardShelf,
+            new Set(["artist", "song", "video", "album", "playlist"]),
+          );
+          const firstTop = topCandidates[0];
+          if (firstTop && firstTop.item_type) {
+            if (firstTop.item_type === "artist") {
+              const mapped = this.toArtist(firstTop);
+              if (mapped) topResult = { kind: "artist", item: mapped };
+            } else if (firstTop.item_type === "album") {
+              const mapped = this.toAlbum(firstTop);
+              if (mapped) topResult = { kind: "album", item: mapped };
+            } else if (firstTop.item_type === "playlist") {
+              const mapped = this.toPlaylist(firstTop);
+              if (mapped) {
+                topResult = {
+                  kind: "playlist",
+                  item: {
+                    ...mapped,
+                    isSaved: libraryPlaylistIds.has(mapped.id.replace(/^VL/, "")),
+                  },
+                };
+              }
+            } else if (firstTop.item_type === "song" || firstTop.item_type === "video") {
+              const mapped = this.toTrack(firstTop);
+              if (mapped) {
+                if (firstTop.item_type === "song") officialSongIds.add(mapped.id);
+                topResult = { kind: "track", item: mapped };
+              }
+            }
+          }
         }
       }
+    } catch {
+      /* Never break mixed search if YouTube changes the MusicCardShelf shape. */
     }
 
     const rawPlaylists = [
