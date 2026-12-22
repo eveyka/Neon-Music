@@ -1,0 +1,44 @@
+name: Cleanup Old Releases
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/cleanup-releases.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete all GitHub releases and v* tags except v1.0.0
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          echo "Listing releases for $REPO..."
+          while true; do
+            ids=$(gh api "repos/$REPO/releases?per_page=100" --jq '.[] | select(.tag_name != "v1.0.0") | "\(.id):\(.tag_name)"')
+            if [ -z "$ids" ]; then
+              break
+            fi
+            for entry in $ids; do
+              id="${entry%%:*}"
+              tag="${entry#*:}"
+              echo "Deleting release $id ($tag)"
+              gh api -X DELETE "repos/$REPO/releases/$id" || true
+            done
+          done
+
+          echo "Cleaning old remote v* tags (keeping v1.0.0)..."
+          tags=$(gh api "repos/$REPO/git/refs/tags?per_page=100" --jq '.[].ref' | sed 's|^refs/tags/||' | grep '^v' | grep -v '^v1\.0\.0$' || true)
+          for tag in $tags; do
+            echo "Deleting tag $tag"
+            gh api -X DELETE "repos/$REPO/git/refs/tags/$tag" || true
+          done
+
+          echo "Remaining releases:"
+          gh api "repos/$REPO/releases?per_page=100" --jq '.[].tag_name' || true
