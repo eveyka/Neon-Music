@@ -2436,11 +2436,11 @@ export default function App() {
     */}
     <div
       className={cn(
-        "relative flex flex-col overflow-hidden bg-background text-foreground",
+        "flex flex-col overflow-hidden bg-background text-foreground",
         isMobile
-          ? "h-dvh rounded-none border-0 ring-0"
+          ? "fixed inset-0 h-full w-full rounded-none border-0 ring-0"
           : cn(
-              "h-screen rounded-[var(--window-radius)]",
+              "relative h-screen rounded-[var(--window-radius)]",
               nativeWindowControls ? "" : "border border-border ring-1 ring-inset ring-[var(--window-edge)]"
             )
       )}

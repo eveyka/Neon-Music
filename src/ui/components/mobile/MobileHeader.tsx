@@ -1,9 +1,10 @@
-import { useState, memo } from "react";
+import { useEffect, useRef, useState, memo } from "react";
 import { motion } from "motion/react";
 import { RefreshIcon, SearchIcon } from "@/ui/icons";
 import { cn } from "@/lib/utils";
 import appIcon from "../../../../assets/Header-PNG.png";
 import { useLibraryState } from "../../../player/playerStore";
+import { useReduceMotion } from "../../settings/renderEffects";
 import { AccountAvatar } from "../AccountSwitcher";
 import { GoogleSignInButton } from "../GoogleSignInButton";
 
@@ -33,7 +34,54 @@ function MobileHeaderInner({
       libraryState.status === "loading" ||
       libraryState.status === "authorizing");
 
+  const reduceMotion = useReduceMotion();
   const [isSigningIn, setIsSigningIn] = useState(false);
+  const [isVisible, setIsVisible] = useState(true);
+  const [isScrolled, setIsScrolled] = useState(false);
+  const lastScrollTopRef = useRef(0);
+
+  useEffect(() => {
+    const scrollRoot = document.querySelector("[data-page-scroll-root]");
+    if (!scrollRoot) return;
+
+    let rafId: number | null = null;
+    lastScrollTopRef.current = scrollRoot.scrollTop;
+    setIsScrolled(scrollRoot.scrollTop > 12);
+    setIsVisible(true);
+
+    const handleScroll = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        const current = scrollRoot.scrollTop;
+        const prev = lastScrollTopRef.current;
+
+        setIsScrolled(current > 12);
+
+        if (current <= 24) {
+          setIsVisible(true);
+          lastScrollTopRef.current = current;
+          return;
+        }
+
+        if (current > prev + 8 && current > 48) {
+          setIsVisible(false);
+          lastScrollTopRef.current = current;
+        } else if (current < prev - 6) {
+          setIsVisible(true);
+          lastScrollTopRef.current = current;
+        }
+      });
+    };
+
+    scrollRoot.addEventListener("scroll", handleScroll, { passive: true });
+    return () => {
+      scrollRoot.removeEventListener("scroll", handleScroll);
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
+  }, []);
 
   const handleSignIn = async () => {
     setIsSigningIn(true);
@@ -46,15 +94,26 @@ function MobileHeaderInner({
 
   const handleLogoClick = () => {
     const scrollRoot = document.querySelector("[data-page-scroll-root]");
+    setIsVisible(true);
     if (scrollRoot) {
-      scrollRoot.scrollTo({ top: 0, behavior: "smooth" });
+      scrollRoot.scrollTo({ top: 0, behavior: reduceMotion ? "auto" : "smooth" });
     } else {
-      window.scrollTo({ top: 0, behavior: "smooth" });
+      window.scrollTo({ top: 0, behavior: reduceMotion ? "auto" : "smooth" });
     }
   };
 
   return (
-    <header className="sticky top-0 z-20 w-full flex h-12 items-center justify-between gap-2 bg-background px-2 py-1 transition-colors overflow-hidden">
+    <header
+      className={cn(
+        "sticky top-0 z-20 -mx-2.5 flex h-12 items-center justify-between gap-2 px-2.5 py-1 overflow-hidden",
+        "transform-gpu will-change-transform",
+        !reduceMotion && "transition-[transform,background-color,border-color] duration-200 ease-out",
+        isScrolled
+          ? "bg-background/95 backdrop-blur-md border-b border-border/40"
+          : "bg-background border-b border-transparent",
+        isVisible ? "translate-y-0" : "-translate-y-full pointer-events-none",
+      )}
+    >
       {/* Brand Identity */}
       <motion.button
         type="button"

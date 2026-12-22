@@ -307,7 +307,7 @@ export function Layout({
             composited layer and a blur pass to render something nothing can see through. */}
         <div className={cn(
           "relative flex min-h-0 min-w-0 flex-1 flex-col gap-3 bg-background",
-          isMobile ? "px-2 pt-[max(env(safe-area-inset-top,0px),10px)] rounded-none" : "px-4 pt-3 rounded-tl-lg"
+          isMobile ? "px-0 pt-[env(safe-area-inset-top,0px)] rounded-none" : "px-4 pt-3 rounded-tl-lg"
         )}>
           {/*
             Ambient wash for the page beneath. Rendered here rather than inside the page so
@@ -352,7 +352,7 @@ export function Layout({
             </div>
           )}
 
-          <div className="relative flex min-h-0 min-w-0 flex-1 gap-3 pb-3 ">
+          <div className={cn("relative flex min-h-0 min-w-0 flex-1 gap-3", isMobile ? "pb-0" : "pb-3")}>
             <div className="relative min-h-0 min-w-0 flex-1">
               <div
                 ref={pageContentRef}
@@ -361,7 +361,7 @@ export function Layout({
                   fullBleedContent
                     ? "p-0"
                     : isMobile
-                      ? "px-2 pt-0 pb-[calc(10rem+env(safe-area-inset-bottom,0px))]"
+                      ? "px-2.5 pt-0 pb-[calc(10rem+env(safe-area-inset-bottom,0px))]"
                       : "p-4",
                 )}
                 data-page-scroll-root
